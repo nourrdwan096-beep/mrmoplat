@@ -14,7 +14,7 @@ export const runtime = 'nodejs';
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession();
-  if (!session) {
+  if (!session || !session.isStaff) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

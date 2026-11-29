@@ -1,6 +1,5 @@
 'use server';
 
-import { createHmac, timingSafeEqual } from 'crypto';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import {
   getServerSession,
@@ -9,56 +8,10 @@ import {
   canAssistantAccessCoursePerm,
   canAssistantAccessAnyCoursePerm,
 } from '@/lib/serverAuth';
+import { randomBytes } from 'node:crypto';
 import { getItemTypePermissionKey } from '@/lib/assistantPermissions';
-
-function getCertificateSigningSecret(): string {
-  return process.env.HONOR_CERTIFICATE_SECRET
-    || process.env.CERTIFICATE_SIGNING_SECRET
-    || 'mrmoplat-honor-certificate-development-secret';
-}
-
-function encodeCertificatePayload(payload: {
-  studentId: string;
-  courseId: string;
-  itemId: string;
-  percentage: number;
-}): string {
-  return Buffer.from(JSON.stringify({
-    studentId: payload.studentId,
-    courseId: payload.courseId,
-    itemId: payload.itemId,
-    percentage: payload.percentage,
-  }), 'utf8').toString('base64url');
-}
-
-function signHonorCertificate(payload: {
-  studentId: string;
-  courseId: string;
-  itemId: string;
-  percentage: number;
-}): string {
-  const encodedPayload = encodeCertificatePayload(payload);
-  const signature = createHmac('sha256', getCertificateSigningSecret())
-    .update(encodedPayload)
-    .digest('base64url');
-  return `${encodedPayload}.${signature}`;
-}
-
-function verifyHonorCertificateCode(code: string, payload: {
-  studentId: string;
-  courseId: string;
-  itemId: string;
-  percentage: number;
-}): boolean {
-  if (!code) return false;
-
-  const expectedCode = signHonorCertificate(payload);
-  const codeBuffer = Buffer.from(code);
-  const expectedBuffer = Buffer.from(expectedCode);
-
-  return codeBuffer.length === expectedBuffer.length
-    && timingSafeEqual(codeBuffer, expectedBuffer);
-}
+import { signHonorCertificate, verifyHonorCertificateCode } from '@/lib/certificateCrypto';
+import { deobfuscateVideoIdentifier, extractCleanVideoId } from '@/lib/videoService';
 
 const STAFF_PROXY_TABLES = new Set([
   'announcements',
@@ -674,6 +627,7 @@ export async function fetchItemsServer(unitId: string): Promise<any[]> {
     const session = await getServerSession();
     const courseId = rows[0]?.course_id;
     const canViewMedia = courseId ? await hasCourseContentAccess(session, courseId) : Boolean(session?.isStaff);
+    const canExposeRawVideoSource = Boolean(session?.isStaff);
 
     return rows.map((i: any) => ({
       id: i.id,
@@ -690,8 +644,8 @@ export async function fetchItemsServer(unitId: string): Promise<any[]> {
       startDate: i.start_date || undefined,
       endDate: i.end_date || undefined,
       videoSourceType: i.video_source_type || 'internal_secured',
-      obfuscatedVideoId: canViewMedia ? (i.obfuscated_video_id || '') : '',
-      directVideoUrl: canViewMedia ? (i.direct_video_url || '') : '',
+      obfuscatedVideoId: canExposeRawVideoSource ? (i.obfuscated_video_id || '') : '',
+      directVideoUrl: canExposeRawVideoSource ? (i.direct_video_url || '') : '',
       pdfAttachmentUrl: canViewMedia ? (i.pdf_attachment_url || '') : '',
       isPrerequisiteRequired: i.is_prerequisite_required ?? true,
       createdAt: i.created_at || new Date().toISOString(),
@@ -862,6 +816,7 @@ export async function fetchItemByIdServer(itemId: string): Promise<any | null> {
 
     const session = await getServerSession();
     const canViewMedia = await hasCourseContentAccess(session, data.course_id);
+    const canExposeRawVideoSource = Boolean(session?.isStaff);
 
     return {
       id: data.id,
@@ -878,8 +833,8 @@ export async function fetchItemByIdServer(itemId: string): Promise<any | null> {
       startDate: data.start_date || undefined,
       endDate: data.end_date || undefined,
       videoSourceType: data.video_source_type,
-      obfuscatedVideoId: canViewMedia ? data.obfuscated_video_id : '',
-      directVideoUrl: canViewMedia ? data.direct_video_url : '',
+      obfuscatedVideoId: canExposeRawVideoSource ? data.obfuscated_video_id : '',
+      directVideoUrl: canExposeRawVideoSource ? data.direct_video_url : '',
       pdfAttachmentUrl: canViewMedia ? data.pdf_attachment_url : '',
       isPrerequisiteRequired: data.is_prerequisite_required,
       createdAt: data.created_at,
@@ -3009,3 +2964,83 @@ export async function transferItemToTargetCourseServer(payload: {
     return { success: false, error: err?.message || 'حدث خطأ أثناء نسخ وتصدير المحتوى' };
   }
 }
+
+/**
+ * Issues a per-request one-time-pad sealed video playback ticket after enforcing
+ * server-side authentication, course enrollment/free check, schedule window, and prerequisite lock.
+ * Prevents leaking raw YouTube URLs or static video IDs in unit/course API responses.
+ */
+export async function resolveVideoPlaybackTicketServer(
+  courseId: string,
+  itemId: string
+): Promise<{
+  success: boolean;
+  sealedPayload?: string;
+  mask?: string;
+  durationMinutes?: number;
+  sourceType?: 'internal_secured' | 'direct_youtube';
+  error?: string;
+}> {
+  try {
+    const session = await getServerSession();
+    if (!session) {
+      return { success: false, error: 'يجب تسجيل الدخول أولاً لمشاهدة المحاضرة.' };
+    }
+
+    if (!courseId || !itemId) {
+      return { success: false, error: 'بيانات المحاضرة غير مكتملة.' };
+    }
+
+    const { data: itemRow, error } = await supabaseAdmin
+      .from('unit_items')
+      .select('id, unit_id, course_id, item_type, start_date, end_date, is_prerequisite_required, video_source_type, obfuscated_video_id, direct_video_url, duration_minutes')
+      .eq('id', itemId)
+      .maybeSingle();
+
+    if (error || !itemRow || itemRow.course_id !== courseId) {
+      return { success: false, error: 'تعذر العثور على المحاضرة المطلوبة.' };
+    }
+
+    if (itemRow.item_type !== 'video') {
+      return { success: false, error: 'هذا العنصر ليس محاضرة فيديو.' };
+    }
+
+    if (!session.isStaff) {
+      const hasAccess = await hasCourseContentAccess(session, itemRow.course_id);
+      if (!hasAccess) {
+        return { success: false, error: 'غير مصرح لك بمشاهدة هذا الفيديو بدون اشتراك فعّال.' };
+      }
+
+      const itemAccess = await checkStudentItemAccessServer(session.id, itemRow);
+      if (!itemAccess.isAccessible) {
+        return { success: false, error: itemAccess.reason || 'هذا الفيديو مقفول حالياً حتى اجتياز المحتوى السابق.' };
+      }
+    }
+
+    const candidateRaw = itemRow.obfuscated_video_id || itemRow.direct_video_url || '';
+    const cleanId = extractCleanVideoId(deobfuscateVideoIdentifier(candidateRaw)) || extractCleanVideoId(itemRow.direct_video_url || '');
+
+    if (!cleanId || !/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
+      return { success: false, error: 'رابط الفيديو غير مهيأ أو غير صالح للتشغيل.' };
+    }
+
+    const maskBytes = randomBytes(cleanId.length);
+    let sealedHex = '';
+    for (let idx = 0; idx < cleanId.length; idx++) {
+      const xored = cleanId.charCodeAt(idx) ^ maskBytes[idx];
+      sealedHex += xored.toString(16).padStart(2, '0');
+    }
+
+    return {
+      success: true,
+      sealedPayload: sealedHex,
+      mask: maskBytes.toString('hex'),
+      durationMinutes: Number(itemRow.duration_minutes) || 0,
+      sourceType: itemRow.video_source_type === 'direct_youtube' ? 'direct_youtube' : 'internal_secured',
+    };
+  } catch (err: any) {
+    console.error('resolveVideoPlaybackTicketServer exception:', err);
+    return { success: false, error: 'تعذر تجهيز جلسة تشغيل الفيديو الآمنة.' };
+  }
+}
+

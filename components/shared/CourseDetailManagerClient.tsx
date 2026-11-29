@@ -3708,7 +3708,7 @@ export default function CourseDetailManagerClient({
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-black text-white flex items-center gap-2">
                   <Play className="w-5 h-5 text-emerald-400" />
-                  معاينة مشغل الفيديو وتأمين العلامة المائية
+                  معاينة مشغل الفيديو المحمي
                 </h3>
                 <button onClick={() => setPreviewVideoItem(null)} className="p-1 text-slate-400 hover:text-white">
                   <X className="w-6 h-6" />

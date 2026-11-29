@@ -89,6 +89,27 @@ export function deobfuscateVideoIdentifier(obfuscated: string, salt: string = 'M
 }
 
 /**
+ * Unseals an ephemeral server-issued one-time-pad masked video identifier strictly in memory.
+ */
+export function unsealVideoTicketPayload(sealedHex: string, maskHex: string): string {
+  if (!sealedHex || !maskHex || sealedHex.length !== maskHex.length || sealedHex.length % 2 !== 0) {
+    return '';
+  }
+  try {
+    let result = '';
+    for (let i = 0; i < sealedHex.length; i += 2) {
+      const sByte = parseInt(sealedHex.slice(i, i + 2), 16);
+      const mByte = parseInt(maskHex.slice(i, i + 2), 16);
+      if (Number.isNaN(sByte) || Number.isNaN(mByte)) return '';
+      result += String.fromCharCode(sByte ^ mByte);
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(result) ? result : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Client-Side YouTube Duration Probe using IFrame API
  * Extracts exact video length in seconds directly from the YouTube Player Engine
  */

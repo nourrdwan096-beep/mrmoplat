@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Play,
   Pause,
@@ -13,53 +13,40 @@ import {
   RotateCw,
   Bookmark,
   BookmarkPlus,
-  Sparkles,
   CheckCircle,
   Trash2,
-  Settings2,
-  Clock,
-  Tag,
-  Share2,
-  Layers,
-  HelpCircle,
-  EyeOff,
-  Keyboard,
   ChevronDown,
   ShieldCheck,
-  User,
-  Phone,
-  Smartphone,
-  Info,
-  ExternalLink,
-  BookOpen,
-  HelpCircle as QuestionIcon,
-  Flame,
+  Keyboard,
   Check,
   X,
   Compass,
-  ArrowRight,
   Pin,
-  Volume,
   Minus,
   Plus,
   ZoomIn,
   ZoomOut,
   Maximize2,
   Copy,
-  Volume2 as SpeakerIcon
+  Volume2 as SpeakerIcon,
+  Pencil,
+  Search,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   deobfuscateVideoIdentifier,
+  unsealVideoTicketPayload,
   formatVideoTime,
   getStudentVideoNotes,
   saveStudentVideoNote,
   deleteStudentVideoNote,
-  autoFetchVideoDetails,
-  VideoTimestampNote
+  VideoTimestampNote,
 } from '@/lib/videoService';
+import { resolveVideoPlaybackTicketServer } from '@/app/actions/dbProxy';
 
 interface SecuredVideoPlayerProps {
-  videoIdOrUrl: string;
+  videoIdOrUrl?: string;
   itemId?: string;
   courseId?: string;
   sourceType?: 'internal_secured' | 'direct_youtube';
@@ -71,77 +58,87 @@ interface SecuredVideoPlayerProps {
   onCompleted?: () => void;
 }
 
+declare global {
+  interface Window {
+    YT?: any;
+    onYouTubeIframeAPIReady?: () => void;
+    __mrRadwanYtCallbacks?: Array<() => void>;
+  }
+}
+
+function loadYouTubeIframeApi(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (window.YT && window.YT.Player) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    window.__mrRadwanYtCallbacks = window.__mrRadwanYtCallbacks || [];
+    window.__mrRadwanYtCallbacks.push(resolve);
+
+    const existingScript = document.getElementById('yt-iframe-api-script');
+    if (!existingScript) {
+      const prevReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        if (typeof prevReady === 'function') {
+          try {
+            prevReady();
+          } catch {}
+        }
+        const queue = window.__mrRadwanYtCallbacks || [];
+        window.__mrRadwanYtCallbacks = [];
+        queue.forEach((cb) => {
+          try {
+            cb();
+          } catch {}
+        });
+      };
+
+      const tag = document.createElement('script');
+      tag.id = 'yt-iframe-api-script';
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      const firstScriptTag = document.getElementsByTagName('script')[0];
+      if (firstScriptTag?.parentNode) {
+        firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+      } else {
+        document.head.appendChild(tag);
+      }
+    }
+  });
+}
+
 export default function SecuredVideoPlayer({
   videoIdOrUrl,
   itemId = 'item_default',
   courseId = 'course_default',
   sourceType = 'internal_secured',
-  studentPhone: initialPhone = '01552191172',
-  studentId: initialId = 'MR-DEV-8829',
-  studentName: initialName = 'طالب المنصة',
   title = 'محاضرة تعليمية',
   durationMinutes: initialDurationMinutes = 0,
   onCompleted,
 }: SecuredVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const playerWrapperRef = useRef<HTMLDivElement>(null);
+  const playerRef = useRef<any>(null);
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const completedFiredRef = useRef<boolean>(false);
+  const onCompletedRef = useRef<(() => void) | undefined>(onCompleted);
 
-  // Dynamic user data from platform storage if available (fallback to valid instructor/student defaults)
-  const [actualStudentPhone, setActualStudentPhone] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const storedAuth = localStorage.getItem('mr_radwan_current_user');
-        if (storedAuth) {
-          const user = JSON.parse(storedAuth);
-          if (user.phone) return user.phone;
-        }
-      } catch {}
-    }
-    return initialPhone;
-  });
+  useEffect(() => {
+    onCompletedRef.current = onCompleted;
+  }, [onCompleted]);
 
-  const [actualStudentId, setActualStudentId] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const storedAuth = localStorage.getItem('mr_radwan_current_user');
-        if (storedAuth) {
-          const user = JSON.parse(storedAuth);
-          if (user.id) return user.id.slice(0, 10).toUpperCase();
-        }
-      } catch {}
-    }
-    return initialId;
-  });
+  // Playback & Engine State
+  const [playerStatus, setPlayerStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [playerError, setPlayerError] = useState<string>('');
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
-  const [actualStudentName, setActualStudentName] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const storedAuth = localStorage.getItem('mr_radwan_current_user');
-        if (storedAuth) {
-          const user = JSON.parse(storedAuth);
-          if (user.fullName) return user.fullName;
-        }
-      } catch {}
-    }
-    return initialName;
-  });
-
-  // Video Duration & Playback State
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
-  const [totalDuration, setTotalDuration] = useState<number>(() => {
-    if (initialDurationMinutes && initialDurationMinutes > 0) {
-      return initialDurationMinutes * 60;
-    }
-    return 0;
-  });
-  const [detectedDurationLabel, setDetectedDurationLabel] = useState<string>(() => {
-    if (initialDurationMinutes && initialDurationMinutes > 0) {
-      return formatVideoTime(initialDurationMinutes * 60);
-    }
-    return '';
-  });
+  const [totalDuration, setTotalDuration] = useState<number>(() =>
+    initialDurationMinutes && initialDurationMinutes > 0 ? initialDurationMinutes * 60 : 0
+  );
+  const [detectedDurationLabel, setDetectedDurationLabel] = useState<string>(() =>
+    initialDurationMinutes && initialDurationMinutes > 0 ? formatVideoTime(initialDurationMinutes * 60) : ''
+  );
   const [volume, setVolume] = useState<number>(100);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
@@ -155,20 +152,19 @@ export default function SecuredVideoPlayer({
   const [hoverPct, setHoverPct] = useState<number | null>(null);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
 
-  // Dynamic Anti-Leak Floating Watermark Coordinates (Multi-point shifting)
-  const [watermarkPos, setWatermarkPos] = useState({ top: '25%', left: '35%' });
-  const [watermarkSubPos, setWatermarkSubPos] = useState({ top: '65%', left: '70%' });
-  const [watermarkThirdPos, setWatermarkThirdPos] = useState({ top: '15%', left: '80%' });
-
   // Notes & Bookmarks State
   const [notes, setNotes] = useState<VideoTimestampNote[]>(() => (itemId ? getStudentVideoNotes(itemId) : []));
+  const [notesSearch, setNotesSearch] = useState<string>('');
+  const [notesFilterTag, setNotesFilterTag] = useState<string>('all');
   const [isNoteModalOpen, setIsNoteModalOpen] = useState<boolean>(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteTimestamp, setNoteTimestamp] = useState<number>(0);
   const [noteTitle, setNoteTitle] = useState<string>('');
   const [noteContent, setNoteContent] = useState<string>('');
   const [noteTag, setNoteTag] = useState<'important' | 'exam_tip' | 'grammar_rule' | 'review_later' | 'general'>('important');
   const [selectedColor, setSelectedColor] = useState<string>('amber');
   const [noteSuccessToast, setNoteSuccessToast] = useState<boolean>(false);
+  const wasPlayingBeforeNoteRef = useRef<boolean>(false);
 
   // Note Enlargement & Zoom State
   const [enlargedNote, setEnlargedNote] = useState<VideoTimestampNote | null>(null);
@@ -178,96 +174,209 @@ export default function SecuredVideoPlayer({
   // Note Jump Confirmation Modal
   const [jumpNotePrompt, setJumpNotePrompt] = useState<VideoTimestampNote | null>(null);
 
-  // Decrypt / extract clean video ID safely
-  const cleanVideoId = deobfuscateVideoIdentifier(videoIdOrUrl);
-
-  // Auto-Detect exact video duration & metadata dynamically on mount from Server API
   useEffect(() => {
-    if (!cleanVideoId) return;
+    setNotes(itemId ? getStudentVideoNotes(itemId) : []);
+    completedFiredRef.current = false;
+  }, [itemId]);
 
-    let isMounted = true;
-    const fetchExactDetails = async () => {
-      try {
-        const details = await autoFetchVideoDetails(cleanVideoId);
-        if (!isMounted) return;
+  // Securely resolve playback ticket on the server & mount Official YouTube IFrame Player API strictly in memory
+  useEffect(() => {
+    let active = true;
+    let pollInterval: NodeJS.Timeout | null = null;
 
-        if (details.durationSeconds && details.durationSeconds > 0) {
-          setTotalDuration(details.durationSeconds);
-          setDetectedDurationLabel(formatVideoTime(details.durationSeconds));
-        } else if (details.durationMinutes && details.durationMinutes > 0) {
-          const secs = details.durationMinutes * 60;
-          setTotalDuration(secs);
-          setDetectedDurationLabel(formatVideoTime(secs));
+    async function mountSecurePlayer() {
+      setPlayerStatus('loading');
+      setPlayerError('');
+      setIsPlaying(false);
+      setCurrentTime(0);
+
+      let ephemeralVideoId = '';
+
+      if (videoIdOrUrl && videoIdOrUrl.trim().length > 0) {
+        // Staff preview mode inside Course Builder
+        ephemeralVideoId = deobfuscateVideoIdentifier(videoIdOrUrl.trim());
+      } else if (courseId && itemId) {
+        // Live student mode: fetch short-lived, server-authorized one-time-pad ticket
+        const ticket = await resolveVideoPlaybackTicketServer(courseId, itemId);
+        if (!active) return;
+
+        if (!ticket.success || !ticket.sealedPayload || !ticket.mask) {
+          setPlayerStatus('error');
+          setPlayerError(ticket.error || 'تعذر التحقق من صلاحية تشغيل هذا الفيديو.');
+          return;
         }
-      } catch (e) {
-        console.warn('Could not auto-fetch video details:', e);
+
+        if (ticket.durationMinutes && ticket.durationMinutes > 0) {
+          setTotalDuration((prev) => (prev > 0 ? prev : ticket.durationMinutes! * 60));
+          setDetectedDurationLabel((prev) => prev || formatVideoTime(ticket.durationMinutes! * 60));
+        }
+
+        ephemeralVideoId = unsealVideoTicketPayload(ticket.sealedPayload, ticket.mask);
       }
-    };
 
-    fetchExactDetails();
+      if (!active) return;
 
-    return () => {
-      isMounted = false;
-    };
-  }, [cleanVideoId]);
+      if (!ephemeralVideoId || !/^[a-zA-Z0-9_-]{11}$/.test(ephemeralVideoId)) {
+        setPlayerStatus('error');
+        setPlayerError('رابط المحاضرة غير صالح أو غير متاح حالياً.');
+        return;
+      }
 
-  // Real-time Live YouTube Player Event & Duration Synchronization via Iframe PostMessage
-  useEffect(() => {
-    const handleYouTubeMessage = (event: MessageEvent) => {
+      const wrapperEl = playerWrapperRef.current;
+      await loadYouTubeIframeApi();
+      if (!active || !wrapperEl || !window.YT?.Player) return;
+
+      // Destroy previous instance cleanly (safe under React StrictMode)
       try {
-        if (!event.data) return;
-        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-
-        // Process infoDelivery or direct duration reports from YouTube Player API
-        if (data && data.info) {
-          if (typeof data.info.duration === 'number' && data.info.duration > 0) {
-            const exactSec = Math.round(data.info.duration);
-            setTotalDuration(exactSec);
-            setDetectedDurationLabel(formatVideoTime(exactSec));
-          }
-          if (typeof data.info.currentTime === 'number') {
-            setCurrentTime(Math.floor(data.info.currentTime));
-          }
-          if (typeof data.info.playerState === 'number') {
-            // 1: playing, 2: paused, 0: ended
-            if (data.info.playerState === 1) setIsPlaying(true);
-            else if (data.info.playerState === 2 || data.info.playerState === 0) setIsPlaying(false);
-          }
+        if (playerRef.current && typeof playerRef.current.destroy === 'function') {
+          playerRef.current.destroy();
         }
       } catch {}
-    };
+      playerRef.current = null;
+      wrapperEl.innerHTML = '';
 
-    window.addEventListener('message', handleYouTubeMessage);
+      const hostEl = document.createElement('div');
+      hostEl.className = 'w-full h-full';
+      wrapperEl.appendChild(hostEl);
 
-    // Actively handshake and poll duration from the YouTube Iframe
-    const pollInterval = setInterval(() => {
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        try {
-          iframeRef.current.contentWindow.postMessage(JSON.stringify({ event: 'listening' }), '*');
-          iframeRef.current.contentWindow.postMessage(
-            JSON.stringify({ event: 'command', func: 'getDuration', args: [] }),
-            '*'
-          );
-          iframeRef.current.contentWindow.postMessage(
-            JSON.stringify({ event: 'command', func: 'getCurrentTime', args: [] }),
-            '*'
-          );
-        } catch {}
+      // Optional deep-link start timestamp (?t=120)
+      let startSeconds = 0;
+      try {
+        const tParam = Number(new URLSearchParams(window.location.search).get('t') || '0');
+        if (Number.isFinite(tParam) && tParam > 0) startSeconds = Math.floor(tParam);
+      } catch {}
+
+      // Keep videoId strictly inside ephemeral constructor call; never save to React state or DOM attributes
+      const targetIdForPlayer = ephemeralVideoId;
+      ephemeralVideoId = '';
+
+      try {
+        const ytPlayer = new window.YT.Player(hostEl, {
+          host: 'https://www.youtube-nocookie.com',
+          videoId: targetIdForPlayer,
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            enablejsapi: 1,
+            controls: 0,
+            rel: 0,
+            disablekb: 1,
+            fs: 0,
+            iv_load_policy: 3,
+            playsinline: 1,
+            origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+            ...(startSeconds > 0 ? { start: startSeconds } : {}),
+          },
+          events: {
+            onReady: (event: any) => {
+              if (!active) return;
+              try {
+                const iframeEl = event.target?.getIframe?.();
+                if (iframeEl) {
+                  iframeEl.className = 'w-full h-full border-0 pointer-events-none';
+                  iframeEl.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+                  // Remove redundant explicit URL attributes if any; keep YT runtime intact
+                }
+                const dur = Number(event.target?.getDuration?.() || 0);
+                if (dur > 0) {
+                  const exactSec = Math.round(dur);
+                  setTotalDuration(exactSec);
+                  setDetectedDurationLabel(formatVideoTime(exactSec));
+                }
+                if (startSeconds > 0) {
+                  setCurrentTime(startSeconds);
+                }
+              } catch {}
+              setPlayerStatus('ready');
+            },
+            onStateChange: (event: any) => {
+              if (!active) return;
+              const state = event.data;
+              if (state === 1) {
+                setIsPlaying(true);
+                try {
+                  const dur = Number(event.target?.getDuration?.() || 0);
+                  if (dur > 0) {
+                    const exactSec = Math.round(dur);
+                    setTotalDuration(exactSec);
+                    setDetectedDurationLabel(formatVideoTime(exactSec));
+                  }
+                } catch {}
+              } else if (state === 2) {
+                setIsPlaying(false);
+              } else if (state === 0) {
+                setIsPlaying(false);
+                if (!completedFiredRef.current && onCompletedRef.current) {
+                  completedFiredRef.current = true;
+                  onCompletedRef.current();
+                }
+              }
+            },
+            onError: (event: any) => {
+              if (!active) return;
+              const code = Number(event?.data);
+              if (code === 101 || code === 150) {
+                setPlayerError('تضمين هذا الفيديو مقيد من إعدادات القناة على يوتيوب — يرجى تفعيل «السماح بالتضمين».');
+              } else {
+                setPlayerError('تعذر تحميل مشغل الفيديو حالياً. يرجى المحاولة مرة أخرى.');
+              }
+              setPlayerStatus('error');
+            },
+          },
+        });
+
+        playerRef.current = ytPlayer;
+
+        // Smooth 500ms clock & duration sync directly via official YT.Player JS API
+        pollInterval = setInterval(() => {
+          if (!active || !playerRef.current) return;
+          try {
+            if (typeof playerRef.current.getCurrentTime === 'function') {
+              const t = Math.floor(Number(playerRef.current.getCurrentTime()) || 0);
+              setCurrentTime(t);
+            }
+            if (typeof playerRef.current.getDuration === 'function') {
+              const d = Math.round(Number(playerRef.current.getDuration()) || 0);
+              if (d > 0) {
+                setTotalDuration(d);
+                setDetectedDurationLabel(formatVideoTime(d));
+              }
+            }
+          } catch {}
+        }, 500);
+      } catch {
+        if (active) {
+          setPlayerStatus('error');
+          setPlayerError('تعذر تهيئة مشغل الفيديو.');
+        }
       }
-    }, 1200);
+    }
+
+    const cleanupWrapper = playerWrapperRef.current;
+
+    mountSecurePlayer();
 
     return () => {
-      window.removeEventListener('message', handleYouTubeMessage);
-      clearInterval(pollInterval);
+      active = false;
+      if (pollInterval) clearInterval(pollInterval);
+      try {
+        if (playerRef.current && typeof playerRef.current.destroy === 'function') {
+          playerRef.current.destroy();
+        }
+      } catch {}
+      playerRef.current = null;
+      if (cleanupWrapper) {
+        cleanupWrapper.innerHTML = '';
+      }
     };
-  }, []);
+  }, [courseId, itemId, videoIdOrUrl, reloadNonce]);
 
-  // Anti-Recording & Blur Protection on Window Blur / Screen Recording
+  // Anti-Recording & Privacy Blur Shield on Window Blur (ignores internal iframe focus)
   useEffect(() => {
     const handleBlur = () => {
-      if (sourceType === 'internal_secured') {
-        setIsWindowBlurred(true);
-      }
+      if (sourceType !== 'internal_secured') return;
+      if (document.activeElement?.tagName === 'IFRAME') return;
+      setIsWindowBlurred(true);
     };
     const handleFocus = () => {
       setIsWindowBlurred(false);
@@ -282,7 +391,7 @@ export default function SecuredVideoPlayer({
     };
   }, [sourceType]);
 
-  // Handle auto-hiding controls after 3.5s of inactivity while playing
+  // Auto-hide controls after 3.5s of inactivity while playing
   const handleMouseMove = () => {
     setShowControls(true);
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
@@ -293,97 +402,84 @@ export default function SecuredVideoPlayer({
     }
   };
 
-  // Playback control handlers via Iframe PostMessage
+  // Official YT.Player Playback Handlers
   const togglePlayPause = useCallback(() => {
+    const player = playerRef.current;
+    if (!player) return;
     setIsPlaying((prev) => {
       const next = !prev;
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        iframeRef.current.contentWindow.postMessage(
-          JSON.stringify({
-            event: 'command',
-            func: next ? 'playVideo' : 'pauseVideo',
-            args: [],
-          }),
-          '*'
-        );
-      }
+      try {
+        if (next && typeof player.playVideo === 'function') {
+          player.playVideo();
+        } else if (!next && typeof player.pauseVideo === 'function') {
+          player.pauseVideo();
+        }
+      } catch {}
       return next;
     });
   }, []);
 
-  const seekDelta = useCallback((seconds: number) => {
-    setCurrentTime((prev) => {
-      const nextTime = Math.max(0, Math.min(totalDuration, prev + seconds));
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        iframeRef.current.contentWindow.postMessage(
-          JSON.stringify({
-            event: 'command',
-            func: 'seekTo',
-            args: [nextTime, true],
-          }),
-          '*'
-        );
+  const seekExact = useCallback(
+    (seconds: number, autoPlay: boolean = true) => {
+      const clamped = Math.max(0, totalDuration > 0 ? Math.min(totalDuration, seconds) : seconds);
+      setCurrentTime(clamped);
+      const player = playerRef.current;
+      if (player) {
+        try {
+          if (typeof player.seekTo === 'function') player.seekTo(clamped, true);
+          if (autoPlay && typeof player.playVideo === 'function') {
+            player.playVideo();
+            setIsPlaying(true);
+          }
+        } catch {}
       }
-      return nextTime;
-    });
-  }, [totalDuration]);
+    },
+    [totalDuration]
+  );
 
-  const seekToExact = useCallback((seconds: number) => {
-    setCurrentTime(seconds);
-    setIsPlaying(true);
-    if (iframeRef.current && iframeRef.current.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(
-        JSON.stringify({
-          event: 'command',
-          func: 'seekTo',
-          args: [seconds, true],
-        }),
-        '*'
-      );
-      iframeRef.current.contentWindow.postMessage(
-        JSON.stringify({
-          event: 'command',
-          func: 'playVideo',
-          args: [],
-        }),
-        '*'
-      );
-    }
-  }, []);
+  const seekDelta = useCallback(
+    (delta: number) => {
+      const liveNow =
+        playerRef.current && typeof playerRef.current.getCurrentTime === 'function'
+          ? Math.floor(Number(playerRef.current.getCurrentTime()) || currentTime)
+          : currentTime;
+      const target = Math.max(0, totalDuration > 0 ? Math.min(totalDuration, liveNow + delta) : liveNow + delta);
+      seekExact(target, isPlaying);
+    },
+    [currentTime, totalDuration, isPlaying, seekExact]
+  );
 
-  const seekToPercentage = useCallback((pct: number) => {
-    const target = Math.floor(totalDuration * pct);
-    seekToExact(target);
-  }, [totalDuration, seekToExact]);
+  const seekToPercentage = useCallback(
+    (pct: number) => {
+      if (totalDuration <= 0) return;
+      const target = Math.floor(totalDuration * pct);
+      seekExact(target, true);
+    },
+    [totalDuration, seekExact]
+  );
 
   const changeVolume = useCallback((val: number) => {
     setVolume(val);
-    if (val === 0) setIsMuted(true);
-    else setIsMuted(false);
-    if (iframeRef.current && iframeRef.current.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(
-        JSON.stringify({
-          event: 'command',
-          func: 'setVolume',
-          args: [val],
-        }),
-        '*'
-      );
+    setIsMuted(val === 0);
+    const player = playerRef.current;
+    if (player) {
+      try {
+        if (val > 0 && typeof player.unMute === 'function') player.unMute();
+        if (typeof player.setVolume === 'function') player.setVolume(val);
+        if (val === 0 && typeof player.mute === 'function') player.mute();
+      } catch {}
     }
   }, []);
 
   const toggleMute = useCallback(() => {
+    const player = playerRef.current;
     setIsMuted((prev) => {
       const nextMuted = !prev;
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        iframeRef.current.contentWindow.postMessage(
-          JSON.stringify({
-            event: 'command',
-            func: nextMuted ? 'mute' : 'unMute',
-            args: [],
-          }),
-          '*'
-        );
+      if (player) {
+        try {
+          if (nextMuted && typeof player.mute === 'function') player.mute();
+          else if (!nextMuted && typeof player.unMute === 'function') player.unMute();
+        } catch {}
       }
       return nextMuted;
     });
@@ -393,7 +489,8 @@ export default function SecuredVideoPlayer({
     if (!containerRef.current) return;
     const doc = document as any;
     const el = containerRef.current as any;
-    const isFs = doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || doc.msFullscreenElement;
+    const isFs =
+      doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || doc.msFullscreenElement;
 
     if (!isFs) {
       if (el.requestFullscreen) {
@@ -420,11 +517,12 @@ export default function SecuredVideoPlayer({
     }
   }, []);
 
-  // Sync fullscreen change events across devices & mobile browsers
   useEffect(() => {
     const handleFsChange = () => {
       const doc = document as any;
-      const isFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || doc.msFullscreenElement);
+      const isFs = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || doc.msFullscreenElement
+      );
       setIsFullscreen(isFs);
     };
     document.addEventListener('fullscreenchange', handleFsChange);
@@ -440,44 +538,69 @@ export default function SecuredVideoPlayer({
   const handleSpeedChange = (speed: number) => {
     setPlaybackSpeed(speed);
     setShowSpeedMenu(false);
-    if (iframeRef.current && iframeRef.current.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(
-        JSON.stringify({
-          event: 'command',
-          func: 'setPlaybackRate',
-          args: [speed],
-        }),
-        '*'
-      );
-    }
+    try {
+      if (playerRef.current && typeof playerRef.current.setPlaybackRate === 'function') {
+        playerRef.current.setPlaybackRate(speed);
+      }
+    } catch {}
   };
 
-  const handleOpenAddNote = useCallback((timeOverride?: number) => {
-    const target = timeOverride !== undefined ? timeOverride : currentTime;
-    setNoteTimestamp(target);
-    setNoteTitle('');
-    setNoteContent('');
-    setSelectedColor('amber');
-    setIsNoteModalOpen(true);
-  }, [currentTime]);
+  // Timestamp Notes Handlers
+  const handleOpenAddNote = useCallback(
+    (timeOverride?: number) => {
+      const liveTime =
+        playerRef.current && typeof playerRef.current.getCurrentTime === 'function'
+          ? Math.floor(Number(playerRef.current.getCurrentTime()) || currentTime)
+          : currentTime;
+      const target = timeOverride !== undefined ? timeOverride : liveTime;
 
-  // Anti-DevTools & Anti-Inspect Key Interceptions
+      wasPlayingBeforeNoteRef.current = isPlaying;
+      if (isPlaying && playerRef.current && typeof playerRef.current.pauseVideo === 'function') {
+        try {
+          playerRef.current.pauseVideo();
+          setIsPlaying(false);
+        } catch {}
+      }
+
+      setEditingNoteId(null);
+      setNoteTimestamp(target);
+      setNoteTitle('');
+      setNoteContent('');
+      setNoteTag('important');
+      setSelectedColor('amber');
+      setIsNoteModalOpen(true);
+    },
+    [currentTime, isPlaying]
+  );
+
+  const handleOpenEditNote = (note: VideoTimestampNote) => {
+    wasPlayingBeforeNoteRef.current = false;
+    setEditingNoteId(note.id);
+    setNoteTimestamp(note.timestampSeconds);
+    setNoteTitle(note.title);
+    setNoteContent(note.content || '');
+    setNoteTag(note.tag);
+    setSelectedColor(note.color || 'amber');
+    setIsNoteModalOpen(true);
+  };
+
+  // Anti-DevTools & Player Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'F12' ||
-        (e.ctrlKey && e.shiftKey && (e.key === 'I' || e.key === 'i' || e.key === 'J' || e.key === 'j' || e.key === 'C' || e.key === 'c')) ||
+        (e.ctrlKey &&
+          e.shiftKey &&
+          (e.key === 'I' || e.key === 'i' || e.key === 'J' || e.key === 'j' || e.key === 'C' || e.key === 'c')) ||
         (e.ctrlKey && (e.key === 'U' || e.key === 'u' || e.key === 'S' || e.key === 's'))
       ) {
         e.preventDefault();
         return false;
       }
 
-      // If active inside an input or textarea, don't trigger player shortcuts
       const activeTag = document.activeElement?.tagName.toLowerCase();
       if (activeTag === 'input' || activeTag === 'textarea') return;
 
-      // Player Shortcuts
       switch (e.key.toLowerCase()) {
         case ' ':
         case 'k':
@@ -520,7 +643,7 @@ export default function SecuredVideoPlayer({
         default:
           if (/^[0-9]$/.test(e.key)) {
             e.preventDefault();
-            const pct = parseInt(e.key) / 10;
+            const pct = parseInt(e.key, 10) / 10;
             seekToPercentage(pct);
           }
           break;
@@ -531,11 +654,6 @@ export default function SecuredVideoPlayer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     volume,
-    isMuted,
-    isFullscreen,
-    currentTime,
-    totalDuration,
-    isPlaying,
     togglePlayPause,
     seekDelta,
     seekToPercentage,
@@ -545,48 +663,12 @@ export default function SecuredVideoPlayer({
     handleOpenAddNote,
   ]);
 
-  // Floating Watermark coordinates dynamic shifting (every 8s)
-  useEffect(() => {
-    if (sourceType !== 'internal_secured') return;
-    const interval = setInterval(() => {
-      const t1 = Math.floor(Math.random() * 60 + 15) + '%';
-      const l1 = Math.floor(Math.random() * 60 + 15) + '%';
-      const t2 = Math.floor(Math.random() * 60 + 15) + '%';
-      const l2 = Math.floor(Math.random() * 60 + 15) + '%';
-      const t3 = Math.floor(Math.random() * 60 + 15) + '%';
-      const l3 = Math.floor(Math.random() * 60 + 15) + '%';
-      setWatermarkPos({ top: t1, left: l1 });
-      setWatermarkSubPos({ top: t2, left: l2 });
-      setWatermarkThirdPos({ top: t3, left: l3 });
-    }, 8000);
-
-    return () => clearInterval(interval);
-  }, [sourceType]);
-
-  // Time progression tracker
-  useEffect(() => {
-    let timer: any;
-    if (isPlaying) {
-      timer = setInterval(() => {
-        setCurrentTime((prev) => {
-          if (prev >= totalDuration) {
-            setIsPlaying(false);
-            if (onCompleted) onCompleted();
-            return totalDuration;
-          }
-          return prev + 1;
-        });
-      }, 1000 / playbackSpeed);
-    }
-    return () => clearInterval(timer);
-  }, [isPlaying, playbackSpeed, totalDuration, onCompleted]);
-
-  // Note Submission Handler
   const handleSaveNoteSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteTitle.trim()) return;
 
     saveStudentVideoNote({
+      id: editingNoteId || undefined,
       itemId,
       courseId,
       timestampSeconds: noteTimestamp,
@@ -599,8 +681,17 @@ export default function SecuredVideoPlayer({
 
     setNotes(getStudentVideoNotes(itemId));
     setIsNoteModalOpen(false);
+    setEditingNoteId(null);
     setNoteSuccessToast(true);
     setTimeout(() => setNoteSuccessToast(false), 3000);
+
+    if (wasPlayingBeforeNoteRef.current && playerRef.current && typeof playerRef.current.playVideo === 'function') {
+      try {
+        playerRef.current.playVideo();
+        setIsPlaying(true);
+      } catch {}
+    }
+    wasPlayingBeforeNoteRef.current = false;
   };
 
   const handleDeleteNote = (id: string) => {
@@ -608,24 +699,32 @@ export default function SecuredVideoPlayer({
     setNotes(getStudentVideoNotes(itemId));
   };
 
-  // Note card click: triggers friendly interactive confirmation prompt
   const handleNoteCardClick = (note: VideoTimestampNote) => {
     setJumpNotePrompt(note);
   };
 
   const handleConfirmJump = () => {
     if (jumpNotePrompt) {
-      seekToExact(jumpNotePrompt.timestampSeconds);
+      seekExact(jumpNotePrompt.timestampSeconds, true);
       setJumpNotePrompt(null);
-      // Smooth scroll back to player
       containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   };
 
-  // High-Security Pure Player Embed URL with strict parameters (Static URL to prevent iframe reloading on pause/resume)
-  const embedUrl = `https://www.youtube-nocookie.com/embed/${cleanVideoId}?enablejsapi=1&rel=0&modestbranding=1&controls=0&showinfo=0&disablekb=1&fs=0&iv_load_policy=3&playsinline=1&origin=${
-    typeof window !== 'undefined' ? encodeURIComponent(window.location.origin) : ''
-  }`;
+  const filteredNotes = useMemo(() => {
+    return notes.filter((n) => {
+      if (notesFilterTag !== 'all' && n.tag !== notesFilterTag) return false;
+      if (notesSearch.trim()) {
+        const q = notesSearch.trim().toLowerCase();
+        return (
+          n.title.toLowerCase().includes(q) ||
+          (n.content || '').toLowerCase().includes(q) ||
+          n.timestampFormatted.includes(q)
+        );
+      }
+      return true;
+    });
+  }, [notes, notesFilterTag, notesSearch]);
 
   return (
     <div className="space-y-5 select-none font-sans" id="mradwan_secured_video_root">
@@ -634,15 +733,16 @@ export default function SecuredVideoPlayer({
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold rounded-full">
             <ShieldCheck className="w-3.5 h-3.5" />
-            مشغل فيديو داخلي
+            مشغل فيديو محمي ومعتمد
           </span>
           <span className="hidden sm:inline text-slate-500 dark:text-slate-400 text-[11px] font-bold">
-            مدة المحاضرة الفعلية: {detectedDurationLabel || (totalDuration > 0 ? formatVideoTime(totalDuration) : 'جاري التحديد التلقائي...')}
+            مدة المحاضرة الفعلية:{' '}
+            {detectedDurationLabel || (totalDuration > 0 ? formatVideoTime(totalDuration) : 'جاري التحديد التلقائي...')}
           </span>
         </div>
       </div>
 
-      {/* Video Container Shell with Smooth Visual Finish */}
+      {/* Video Container Shell (100% YouTube Embed Policy Compliant, No Illegal Cropping, No Dynamic Floating Numbers) */}
       <div
         ref={containerRef}
         onContextMenu={(e) => e.preventDefault()}
@@ -650,73 +750,66 @@ export default function SecuredVideoPlayer({
         onMouseEnter={() => setShowControls(true)}
         className="relative w-full rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl group flex flex-col justify-between aspect-video"
       >
-        {/* Dynamic Watermark 1 (Primary Floating Name, Phone & Student ID - Subtle & Non-Intrusive) */}
-        {sourceType === 'internal_secured' && (
-          <div
-            className="absolute pointer-events-none transition-all duration-1000 ease-in-out opacity-[0.05] hover:opacity-[0.08] text-white font-mono text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded bg-black/10 z-30 flex flex-col items-center select-none text-center"
-            style={{ top: watermarkPos.top, left: watermarkPos.left }}
-          >
-            <span className="tracking-wider">{actualStudentName}</span>
-            <span className="tracking-wider text-[8px] sm:text-[9px]">{actualStudentPhone}</span>
-            <span className="text-[7px] sm:text-[8px] opacity-75">ID: {actualStudentId}</span>
-          </div>
-        )}
-
-        {/* Dynamic Watermark 2 (Subtle floating secondary watermark) */}
-        {sourceType === 'internal_secured' && (
-          <div
-            className="absolute pointer-events-none transition-all duration-1000 ease-in-out opacity-[0.035] text-emerald-200 font-mono text-[8px] sm:text-[9px] font-medium px-1.5 py-0.5 rounded bg-black/5 z-30 select-none flex flex-col items-center"
-            style={{ top: watermarkSubPos.top, left: watermarkSubPos.left }}
-          >
-            <span>{actualStudentName}</span>
-            <span>{actualStudentPhone}</span>
-          </div>
-        )}
-
-        {/* Dynamic Watermark 3 (Micro Student Code) */}
-        {sourceType === 'internal_secured' && (
-          <div
-            className="absolute pointer-events-none transition-all duration-1000 ease-in-out opacity-[0.03] text-slate-300 font-mono text-[7px] sm:text-[8px] px-1 py-0.5 rounded bg-black/5 z-30 select-none"
-            style={{ top: watermarkThirdPos.top, left: watermarkThirdPos.left }}
-          >
-            <span>ID: {actualStudentId}</span>
-          </div>
-        )}
-
-        {/* Main Video Iframe with Whitewash / Anti-YouTube Overlay Masks */}
+        {/* Main Official YouTube IFrame Player Host */}
         <div className="relative w-full h-full bg-black overflow-hidden flex items-center justify-center">
-          <iframe
-            ref={iframeRef}
-            src={embedUrl}
-            title={title}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            className="w-full h-full border-0 pointer-events-none scale-[1.03] origin-center"
-          />
+          <div ref={playerWrapperRef} className="w-full h-full" />
 
-          {/* Whitewash & Click Capture Transparent Mask (Prevents clicking YouTube suggested videos or header links) */}
-          <div 
-            onClick={togglePlayPause}
-            className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-            title="انقر للتشغيل / الإيقاف المؤقت"
-          />
+          {/* Loading Overlay */}
+          {playerStatus === 'loading' && (
+            <div className="absolute inset-0 z-10 bg-slate-950 flex flex-col items-center justify-center gap-3 text-white">
+              <div className="w-11 h-11 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin" />
+              <p className="text-xs font-bold text-slate-300">جاري تأمين وتجهيز مشغل المحاضرة...</p>
+            </div>
+          )}
 
-          {/* Top Edge Whitewash Strip (Blocks YouTube Share / Watch Later headers completely) */}
-          <div className="absolute top-0 inset-x-0 h-14 bg-gradient-to-b from-slate-950 via-slate-950/60 to-transparent z-15 pointer-events-none" />
+          {/* Error Overlay */}
+          {playerStatus === 'error' && (
+            <div className="absolute inset-0 z-30 bg-slate-950/95 flex flex-col items-center justify-center gap-4 p-6 text-center text-white">
+              <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+                <AlertCircle className="w-7 h-7" />
+              </div>
+              <p className="text-sm font-black max-w-md leading-relaxed text-slate-200">{playerError}</p>
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-all"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          )}
 
-          {/* Bottom Edge Whitewash Strip (Blocks YouTube default controls & logos completely) */}
-          <div className="absolute bottom-0 inset-x-0 h-16 bg-gradient-to-t from-slate-950 via-slate-950/70 to-transparent z-15 pointer-events-none" />
+          {/* Privacy Blur Shield when switching windows/tabs */}
+          {isWindowBlurred && sourceType === 'internal_secured' && playerStatus === 'ready' && (
+            <div className="absolute inset-0 z-30 bg-slate-950/85 backdrop-blur-xl flex flex-col items-center justify-center gap-2 text-white p-6 text-center pointer-events-none">
+              <ShieldCheck className="w-10 h-10 text-emerald-400" />
+              <p className="text-sm font-black">تم تفعيل وضع الخصوصية وحماية المحاضرة</p>
+              <p className="text-xs text-slate-400 font-bold">انقر على نافذة المنصة لمتابعة المشاهدة</p>
+            </div>
+          )}
+
+          {/* Transparent Click-to-Play/Pause & Right-Click Guard Layer */}
+          {playerStatus === 'ready' && (
+            <div
+              onClick={togglePlayPause}
+              onDoubleClick={toggleFullscreen}
+              onContextMenu={(e) => e.preventDefault()}
+              className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+              title="انقر للتشغيل / الإيقاف المؤقت"
+            />
+          )}
         </div>
 
-        {/* Top Fast Action Bar (Custom Glassmorphism) */}
+        {/* Top Fast Action Bar */}
         <div
-          className={`absolute top-0 inset-x-0 p-2.5 sm:p-4 z-20 flex items-center justify-between transition-opacity duration-300 ${
+          className={`absolute top-0 inset-x-0 p-2.5 sm:p-4 z-20 flex items-center justify-between transition-opacity duration-300 bg-gradient-to-b from-slate-950/80 via-slate-950/35 to-transparent ${
             showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
           <div className="flex items-center gap-2">
             <div className="px-2.5 py-1 bg-slate-900/85 backdrop-blur-md border border-slate-700/60 rounded-lg sm:rounded-xl text-white">
-              <h3 className="font-black text-[11px] sm:text-xs md:text-sm drop-shadow truncate max-w-[130px] xs:max-w-[200px] sm:max-w-xs md:max-w-md">
+              <h3 className="font-black text-[11px] sm:text-xs md:text-sm drop-shadow truncate max-w-[140px] sm:max-w-xs md:max-w-md">
                 {title}
               </h3>
             </div>
@@ -725,9 +818,10 @@ export default function SecuredVideoPlayer({
           <div className="flex items-center gap-1.5 sm:gap-2">
             {/* Add Bookmark / Note at Current Minute */}
             <button
+              type="button"
               onClick={() => handleOpenAddNote()}
               className="flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 sm:px-3.5 sm:py-1.5 bg-emerald-600/90 hover:bg-emerald-600 text-white rounded-lg sm:rounded-xl font-bold sm:font-black text-[10px] sm:text-xs backdrop-blur-md shadow-lg transition-all hover:scale-105 active:scale-95 shrink-0"
-              title="تدوين ملاحظة وعلامة مراجعة عند هذه الدقيقة"
+              title="تدوين ملاحظة وعلامة مراجعة عند هذه الدقيقة (B)"
             >
               <BookmarkPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden xs:inline">ملاحظة {formatVideoTime(currentTime)}</span>
@@ -736,6 +830,7 @@ export default function SecuredVideoPlayer({
 
             {/* Keyboard Shortcuts Helper Toggle */}
             <button
+              type="button"
               onClick={() => setShowKeyboardHints((prev) => !prev)}
               className="p-1.5 sm:p-2 bg-slate-900/80 hover:bg-slate-800 text-slate-300 rounded-lg sm:rounded-xl backdrop-blur-md border border-slate-700/60 transition-colors shrink-0"
               title="اختصارات لوحة المفاتيح"
@@ -745,9 +840,9 @@ export default function SecuredVideoPlayer({
           </div>
         </div>
 
-        {/* Center Play/Pause Large Splash on Hover (Clean UI) */}
-        {!isPlaying && (
-          <div 
+        {/* Center Play Splash on Pause */}
+        {playerStatus === 'ready' && !isPlaying && (
+          <div
             onClick={togglePlayPause}
             className="absolute inset-0 z-20 flex items-center justify-center cursor-pointer pointer-events-auto"
           >
@@ -764,7 +859,7 @@ export default function SecuredVideoPlayer({
             showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
-          {/* Custom Sleek LTR Progress Track with Gradient Spectrum and Note Markers */}
+          {/* Custom Sleek LTR Progress Track with Note Markers */}
           <div
             dir="ltr"
             className="relative w-full group/track cursor-pointer py-1 sm:py-2 select-none"
@@ -807,27 +902,26 @@ export default function SecuredVideoPlayer({
               />
             )}
 
-            {/* Background Track with Inner Glow */}
-            <div className="w-full h-1 sm:h-2 group-hover/track:h-2 sm:group-hover/track:h-3 bg-slate-900/90 rounded-full overflow-hidden relative transition-all shadow-inner border border-slate-700/60">
-              {/* Active Progress with Multi-Layer Rich Gradient Spectrum (Red -> Orange -> Green -> Blue) */}
+            {/* Background Track */}
+            <div className="w-full h-1.5 sm:h-2 group-hover/track:h-2 sm:group-hover/track:h-3 bg-slate-900/90 rounded-full overflow-hidden relative transition-all shadow-inner border border-slate-700/60">
               <div
                 className="h-full bg-gradient-to-r from-red-500 via-amber-400 via-emerald-400 to-sky-400 transition-all rounded-full relative shadow-[0_0_12px_rgba(56,189,248,0.5)]"
-                style={{ width: `${totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0}%` }}
+                style={{ width: `${totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0}%` }}
               >
-                {/* Subtle Moving Shimmer Wave */}
                 <div className="absolute inset-0 bg-white/15 animate-pulse rounded-full" />
               </div>
             </div>
 
-            {/* Glowing Scrubber Thumb */}
+            {/* Scrubber Thumb */}
             <div
               className="absolute top-1/2 -translate-y-1/2 w-3 h-3 sm:w-4 sm:h-4 rounded-full bg-white shadow-[0_0_12px_rgba(56,189,248,0.9)] border-2 border-slate-950 opacity-0 group-hover/track:opacity-100 transition-opacity -ml-1.5 sm:-ml-2 pointer-events-none z-30"
-              style={{ left: `${totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0}%` }}
+              style={{ left: `${totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0}%` }}
             />
 
-            {/* Note Marker Dots Along The Progress Bar (Pinned Timestamps) */}
+            {/* Pinned Note Marker Dots Along The Progress Bar */}
             {notes.map((n) => {
-              const markerPct = totalDuration > 0 ? Math.min(100, Math.max(0, (n.timestampSeconds / totalDuration) * 100)) : 0;
+              const markerPct =
+                totalDuration > 0 ? Math.min(100, Math.max(0, (n.timestampSeconds / totalDuration) * 100)) : 0;
               return (
                 <div
                   key={n.id}
@@ -845,19 +939,25 @@ export default function SecuredVideoPlayer({
             })}
           </div>
 
-          {/* Controls Bar Row - Mobile Optimized & Never Squashed */}
+          {/* Controls Bar Row */}
           <div className="flex items-center justify-between text-white text-xs font-bold bg-slate-950/85 backdrop-blur-md px-2 py-1 sm:px-3 sm:py-1.5 rounded-xl sm:rounded-2xl border border-slate-800/80 shadow-2xl gap-1 sm:gap-2">
             {/* Left Controls & Volume */}
             <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               <button
+                type="button"
                 onClick={togglePlayPause}
                 className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white flex items-center justify-center shadow-lg transition-transform active:scale-95 shrink-0"
-                title={isPlaying ? "إيقاف مؤقت (Space)" : "تشغيل (Space)"}
+                title={isPlaying ? 'إيقاف مؤقت (Space)' : 'تشغيل (Space)'}
               >
-                {isPlaying ? <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white" /> : <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white ml-0.5" />}
+                {isPlaying ? (
+                  <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white ml-0.5" />
+                )}
               </button>
 
               <button
+                type="button"
                 onClick={() => seekDelta(-10)}
                 className="p-1 sm:p-1.5 text-slate-300 hover:text-emerald-400 transition-colors shrink-0 rounded-lg"
                 title="تراجع 10 ثوانٍ (Arrow Left / J)"
@@ -866,6 +966,7 @@ export default function SecuredVideoPlayer({
               </button>
 
               <button
+                type="button"
                 onClick={() => seekDelta(10)}
                 className="p-1 sm:p-1.5 text-slate-300 hover:text-emerald-400 transition-colors shrink-0 rounded-lg"
                 title="تقديم 10 ثوانٍ (Arrow Right / L)"
@@ -873,10 +974,11 @@ export default function SecuredVideoPlayer({
                 <RotateCw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
 
-              {/* Mobile Single Mute Toggle Button */}
-              <button 
-                onClick={toggleMute} 
-                className="sm:hidden p-1 text-slate-300 hover:text-emerald-400 transition-colors shrink-0 rounded-lg hover:bg-slate-900" 
+              {/* Mobile Mute Toggle */}
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="sm:hidden p-1 text-slate-300 hover:text-emerald-400 transition-colors shrink-0 rounded-lg hover:bg-slate-900"
                 title="كتم / تشغيل الصوت (M)"
               >
                 {isMuted || volume === 0 ? (
@@ -888,9 +990,17 @@ export default function SecuredVideoPlayer({
                 )}
               </button>
 
-              {/* Desktop Volume Slider with Gradient Bar and Up/Down Step Controls */}
-              <div dir="ltr" className="hidden sm:flex items-center gap-1.5 bg-slate-900/90 px-2 py-1 rounded-xl border border-slate-800">
-                <button onClick={toggleMute} className="p-1 hover:text-emerald-400 transition-colors" title="كتم / تشغيل الصوت (M)">
+              {/* Desktop Volume Slider */}
+              <div
+                dir="ltr"
+                className="hidden sm:flex items-center gap-1.5 bg-slate-900/90 px-2 py-1 rounded-xl border border-slate-800"
+              >
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="p-1 hover:text-emerald-400 transition-colors"
+                  title="كتم / تشغيل الصوت (M)"
+                >
                   {isMuted || volume === 0 ? (
                     <VolumeX className="w-3.5 h-3.5 text-rose-400" />
                   ) : volume < 50 ? (
@@ -900,8 +1010,8 @@ export default function SecuredVideoPlayer({
                   )}
                 </button>
 
-                {/* Quick Volume Down (-) */}
                 <button
+                  type="button"
                   onClick={() => changeVolume(Math.max(0, volume - 10))}
                   className="p-0.5 text-slate-400 hover:text-rose-400 transition-colors rounded"
                   title="خفض الصوت 10%"
@@ -909,7 +1019,6 @@ export default function SecuredVideoPlayer({
                   <Minus className="w-2.5 h-2.5" />
                 </button>
 
-                {/* Custom Gradient Volume Track */}
                 <div className="relative w-16 sm:w-20 h-2 bg-slate-800 rounded-full overflow-hidden border border-slate-700/60">
                   <div
                     className="h-full bg-gradient-to-r from-red-500 via-amber-400 via-emerald-400 to-sky-400 rounded-full transition-all shadow-sm"
@@ -926,8 +1035,8 @@ export default function SecuredVideoPlayer({
                   />
                 </div>
 
-                {/* Quick Volume Up (+) */}
                 <button
+                  type="button"
                   onClick={() => changeVolume(Math.min(100, volume + 10))}
                   className="p-0.5 text-slate-400 hover:text-emerald-400 transition-colors rounded"
                   title="رفع الصوت 10%"
@@ -935,23 +1044,22 @@ export default function SecuredVideoPlayer({
                   <Plus className="w-2.5 h-2.5" />
                 </button>
 
-                {/* Volume Percentage Badge */}
                 <span className="font-mono text-[10px] text-slate-300 font-bold w-6 text-center">
                   {isMuted ? '0%' : `${volume}%`}
                 </span>
               </div>
 
-              {/* Time Display (Responsive & Tabular) */}
               <span className="font-mono text-slate-300 text-[10px] sm:text-[11px] tracking-tight whitespace-nowrap">
-                {formatVideoTime(currentTime)} <span className="text-slate-500">/</span> {totalDuration > 0 ? formatVideoTime(totalDuration) : (detectedDurationLabel || '--:--')}
+                {formatVideoTime(currentTime)} <span className="text-slate-500">/</span>{' '}
+                {totalDuration > 0 ? formatVideoTime(totalDuration) : detectedDurationLabel || '--:--'}
               </span>
             </div>
 
-            {/* Right Controls - Fullscreen Always Visible & Highlighted */}
+            {/* Right Controls */}
             <div className="flex items-center gap-1 sm:gap-2 relative shrink-0">
-              {/* Playback Speed Menu */}
               <div className="relative">
                 <button
+                  type="button"
                   onClick={() => setShowSpeedMenu((prev) => !prev)}
                   className="px-1.5 py-0.5 sm:px-2 sm:py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700/60 rounded-lg text-[10px] sm:text-[11px] font-mono text-slate-200 flex items-center gap-0.5 sm:gap-1"
                   title="سرعة التشغيل"
@@ -964,6 +1072,7 @@ export default function SecuredVideoPlayer({
                   <div className="absolute bottom-full mb-2 right-0 bg-slate-900/95 backdrop-blur-md border border-slate-800 rounded-xl p-1 shadow-2xl flex flex-col gap-0.5 z-40 min-w-[70px]">
                     {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((spd) => (
                       <button
+                        type="button"
                         key={spd}
                         onClick={() => handleSpeedChange(spd)}
                         className={`px-3 py-1 text-[11px] font-mono rounded-lg text-right transition-colors ${
@@ -979,11 +1088,11 @@ export default function SecuredVideoPlayer({
                 )}
               </div>
 
-              {/* High-Visibility Fullscreen / Zoom Toggle Button */}
               <button
+                type="button"
                 onClick={toggleFullscreen}
                 className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/50 shadow-md shadow-emerald-600/30 transition-all active:scale-95 flex items-center justify-center min-w-[30px] min-h-[30px] sm:min-w-[34px] sm:min-h-[34px] shrink-0"
-                title={isFullscreen ? "تصغير الشاشة (F)" : "تكبير الفيديو ملء الشاشة (F)"}
+                title={isFullscreen ? 'تصغير الشاشة (F)' : 'تكبير الفيديو ملء الشاشة (F)'}
               >
                 {isFullscreen ? (
                   <Minimize className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
@@ -1004,7 +1113,7 @@ export default function SecuredVideoPlayer({
               <Keyboard className="w-4 h-4 text-emerald-400" />
               اختصارات لوحة المفاتيح للتحكم السلس في المحاضرة:
             </span>
-            <button onClick={() => setShowKeyboardHints(false)} className="text-slate-500 hover:text-white">
+            <button type="button" onClick={() => setShowKeyboardHints(false)} className="text-slate-500 hover:text-white">
               ✕
             </button>
           </div>
@@ -1039,7 +1148,7 @@ export default function SecuredVideoPlayer({
         </div>
       )}
 
-      {/* Interactive Timestamp Notes & Student Study Cards Section (Pinned Wall Sketches) */}
+      {/* Interactive Timestamp Notes & Student Study Cards Section */}
       <div className="bg-slate-50/70 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 md:p-7 space-y-6 shadow-sm relative">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
           <div className="flex items-center gap-3.5">
@@ -1048,22 +1157,62 @@ export default function SecuredVideoPlayer({
             </div>
             <div>
               <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-                لوحة الاسكتشات والملاحظات الحائطية 📌 ({notes.length})
+                لوحة الاسكتشات والملاحظات الحائطية ({notes.length})
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-bold">
-                أوراق واسكتشات مثبتة بدبابيس ذكية — انقر على أي ورقة لتخييرك بين القراءة أو العودة لنقطة الشرح بدقة.
+                أوراق واسكتشات مثبتة على الدقيقة المحددة — اضغط على أي بطاقة للعودة لنقطة الشرح فوراً.
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={() => handleOpenAddNote()}
             className="flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs rounded-2xl shadow-lg transition-all self-start sm:self-auto hover:scale-105 active:scale-95 border border-emerald-400/30"
           >
             <BookmarkPlus className="w-4 h-4" />
-            + تثبيت ورقة جديدة عند {formatVideoTime(currentTime)}
+            <span>+ تثبيت ورقة جديدة عند {formatVideoTime(currentTime)}</span>
           </button>
         </div>
+
+        {/* Search & Tag Filter Bar when notes exist */}
+        {notes.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={notesSearch}
+                onChange={(e) => setNotesSearch(e.target.value)}
+                placeholder="ابحث داخل ملاحظات هذا الدرس أو التوقيت..."
+                className="w-full pr-9 pl-3 py-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all', label: 'الكل' },
+                { id: 'important', label: 'قاعدة هامة' },
+                { id: 'exam_tip', label: 'سؤال متوقع' },
+                { id: 'grammar_rule', label: 'جرامر' },
+                { id: 'review_later', label: 'مراجعة' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setNotesFilterTag(t.id)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all ${
+                    notesFilterTag === t.id
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-emerald-400'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Pinned Wall Sketches Grid */}
         {notes.length === 0 ? (
@@ -1072,31 +1221,37 @@ export default function SecuredVideoPlayer({
               <Pin className="w-6 h-6 rotate-45" />
             </div>
             <p className="text-sm font-black text-slate-700 dark:text-slate-300">لوحة الملاحظات فارغة حالياً</p>
-            <p className="text-xs text-slate-500">أثناء سماع المستر، اضغط على زر &quot;تثبيت ورقة جديدة&quot; لتدوين تريكة أو قاعدة مهمة 📌</p>
+            <p className="text-xs text-slate-500">
+              أثناء سماع المستر، اضغط على زر &quot;تثبيت ورقة جديدة&quot; أو حرف B لتدوين ملاحظة عند نفس الدقيقة
+            </p>
+          </div>
+        ) : filteredNotes.length === 0 ? (
+          <div className="py-8 text-center text-xs font-bold text-slate-500">
+            لا توجد ملاحظات مطابقة للبحث الحالي.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 pt-3">
-            {notes.map((n, index) => {
-              // Rotation class for natural pinned look
-              const rotationClass = index % 4 === 0 ? '-rotate-1' : index % 4 === 1 ? 'rotate-1' : index % 4 === 2 ? '-rotate-1.5' : 'rotate-1.5';
+            {filteredNotes.map((n, index) => {
+              const rotationClass =
+                index % 4 === 0 ? '-rotate-1' : index % 4 === 1 ? 'rotate-1' : index % 4 === 2 ? '-rotate-1.5' : 'rotate-1.5';
 
-              // Paper & Pin Color Themes
-              const paperThemes: Record<string, {
-                paperBg: string;
-                paperBorder: string;
-                pinColor: string;
-                pinShadow: string;
-                badgeBg: string;
-                badgeText: string;
-                contentBg: string;
-              }> = {
+              const paperThemes: Record<
+                string,
+                {
+                  paperBg: string;
+                  paperBorder: string;
+                  pinColor: string;
+                  pinShadow: string;
+                  badgeBg: string;
+                  contentBg: string;
+                }
+              > = {
                 amber: {
                   paperBg: 'bg-[#fffdf5] dark:bg-[#201910]',
                   paperBorder: 'border-amber-300 dark:border-amber-700/60',
                   pinColor: 'bg-amber-500 ring-amber-300',
                   pinShadow: 'shadow-amber-500/50',
                   badgeBg: 'bg-amber-500 text-white',
-                  badgeText: 'text-amber-800 dark:text-amber-300',
                   contentBg: 'bg-amber-50/60 dark:bg-amber-950/40 border-amber-200/60 dark:border-amber-900/40',
                 },
                 emerald: {
@@ -1105,7 +1260,6 @@ export default function SecuredVideoPlayer({
                   pinColor: 'bg-emerald-500 ring-emerald-300',
                   pinShadow: 'shadow-emerald-500/50',
                   badgeBg: 'bg-emerald-600 text-white',
-                  badgeText: 'text-emerald-800 dark:text-emerald-300',
                   contentBg: 'bg-emerald-50/60 dark:bg-emerald-950/40 border-emerald-200/60 dark:border-emerald-900/40',
                 },
                 rose: {
@@ -1114,7 +1268,6 @@ export default function SecuredVideoPlayer({
                   pinColor: 'bg-rose-500 ring-rose-300',
                   pinShadow: 'shadow-rose-500/50',
                   badgeBg: 'bg-rose-600 text-white',
-                  badgeText: 'text-rose-800 dark:text-rose-300',
                   contentBg: 'bg-rose-50/60 dark:bg-rose-950/40 border-rose-200/60 dark:border-rose-900/40',
                 },
                 blue: {
@@ -1123,7 +1276,6 @@ export default function SecuredVideoPlayer({
                   pinColor: 'bg-sky-500 ring-sky-300',
                   pinShadow: 'shadow-sky-500/50',
                   badgeBg: 'bg-sky-600 text-white',
-                  badgeText: 'text-sky-800 dark:text-sky-300',
                   contentBg: 'bg-sky-50/60 dark:bg-sky-950/40 border-sky-200/60 dark:border-sky-900/40',
                 },
                 purple: {
@@ -1132,7 +1284,6 @@ export default function SecuredVideoPlayer({
                   pinColor: 'bg-purple-500 ring-purple-300',
                   pinShadow: 'shadow-purple-500/50',
                   badgeBg: 'bg-purple-600 text-white',
-                  badgeText: 'text-purple-800 dark:text-purple-300',
                   contentBg: 'bg-purple-50/60 dark:bg-purple-950/40 border-purple-200/60 dark:border-purple-900/40',
                 },
               };
@@ -1140,11 +1291,11 @@ export default function SecuredVideoPlayer({
               const theme = paperThemes[n.color] || paperThemes.amber;
 
               const tagLabels: Record<string, string> = {
-                important: 'قاعدة هامة 💡',
-                exam_tip: 'سؤال متوقع 🎯',
-                grammar_rule: 'شرح جرامر 📝',
-                review_later: 'مراجعة لاحقة ⏳',
-                general: 'ملاحظة عامة 📌',
+                important: 'قاعدة هامة',
+                exam_tip: 'سؤال متوقع',
+                grammar_rule: 'شرح جرامر',
+                review_later: 'مراجعة لاحقة',
+                general: 'ملاحظة عامة',
               };
 
               return (
@@ -1153,20 +1304,23 @@ export default function SecuredVideoPlayer({
                   onClick={() => handleNoteCardClick(n)}
                   className={`relative p-5 rounded-2xl border-2 transition-all duration-300 cursor-pointer group flex flex-col justify-between space-y-3.5 shadow-lg hover:shadow-2xl hover:rotate-0 hover:scale-[1.03] hover:z-20 ${rotationClass} ${theme.paperBg} ${theme.paperBorder}`}
                 >
-                  {/* 3D Realistic Pushpin At Top Center */}
+                  {/* 3D Pushpin */}
                   <div className="absolute -top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
-                    <div className={`w-6 h-6 rounded-full ${theme.pinColor} ring-2 shadow-lg ${theme.pinShadow} flex items-center justify-center border-2 border-white dark:border-slate-900 relative`}>
-                      {/* Pushpin Metallic Highlight */}
+                    <div
+                      className={`w-6 h-6 rounded-full ${theme.pinColor} ring-2 shadow-lg ${theme.pinShadow} flex items-center justify-center border-2 border-white dark:border-slate-900 relative`}
+                    >
                       <div className="w-1.5 h-1.5 rounded-full bg-white/90 absolute top-1 left-1" />
                     </div>
                   </div>
 
-                  {/* Tape / Timestamp Header */}
+                  {/* Header */}
                   <div className="space-y-2.5 pt-1">
                     <div className="flex items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800/60 pb-2">
                       <div className="flex items-center gap-1.5">
-                        <span className={`px-2.5 py-0.5 rounded-md font-mono font-black text-xs shadow-sm flex items-center gap-1 ${theme.badgeBg}`}>
-                          <span>📌</span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md font-mono font-black text-xs shadow-sm flex items-center gap-1 ${theme.badgeBg}`}
+                        >
+                          <Bookmark className="w-3 h-3" />
                           <span>{n.timestampFormatted}</span>
                         </span>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
@@ -1174,30 +1328,44 @@ export default function SecuredVideoPlayer({
                         </span>
                       </div>
 
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteNote(n.id);
-                        }}
-                        className="p-1 text-slate-400 hover:text-rose-500 transition-colors rounded-lg hover:bg-rose-500/10"
-                        title="إزالة الورقة من الحائط"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenEditNote(n);
+                          }}
+                          className="p-1 text-slate-400 hover:text-emerald-500 transition-colors rounded-lg hover:bg-emerald-500/10"
+                          title="تعديل الملاحظة"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteNote(n.id);
+                          }}
+                          className="p-1 text-slate-400 hover:text-rose-500 transition-colors rounded-lg hover:bg-rose-500/10"
+                          title="إزالة الورقة من الحائط"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
-                    <h5 className="font-black text-sm text-slate-900 dark:text-white leading-snug">
-                      {n.title}
-                    </h5>
+                    <h5 className="font-black text-sm text-slate-900 dark:text-white leading-snug">{n.title}</h5>
 
                     {n.content && (
-                      <div className={`text-xs text-slate-700 dark:text-slate-200 font-medium leading-relaxed p-3 rounded-xl border ${theme.contentBg} shadow-inner`}>
+                      <div
+                        className={`text-xs text-slate-700 dark:text-slate-200 font-medium leading-relaxed p-3 rounded-xl border ${theme.contentBg} shadow-inner`}
+                      >
                         {n.content}
                       </div>
                     )}
                   </div>
 
-                  {/* Paper Footer with Interactive Quick Actions */}
+                  {/* Footer Actions */}
                   <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between gap-2 text-[11px] font-bold">
                     <button
                       type="button"
@@ -1206,7 +1374,7 @@ export default function SecuredVideoPlayer({
                         setEnlargedNote(n);
                       }}
                       className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-slate-900/90 hover:bg-emerald-500 hover:text-white dark:hover:bg-emerald-500 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition-all shadow-xs"
-                      title="تكبير الملاحظة وقراءتها بحجم شاشة كامل"
+                      title="تكبير الملاحظة وقراءتها بحجم كامل"
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
                       <span>تكبير الورقة</span>
@@ -1216,7 +1384,7 @@ export default function SecuredVideoPlayer({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        seekToExact(n.timestampSeconds);
+                        seekExact(n.timestampSeconds, true);
                         containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                       }}
                       className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 transition-all shadow-xs"
@@ -1236,23 +1404,27 @@ export default function SecuredVideoPlayer({
       {/* Enlarged Note Fullscreen / Zoom Modal */}
       {enlargedNote && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/85 backdrop-blur-md animate-fadeIn overflow-y-auto">
-          <div 
+          <div
             className="relative w-full max-w-2xl bg-white dark:bg-slate-900 border-2 rounded-3xl shadow-2xl overflow-hidden my-auto space-y-5 p-6 sm:p-8"
             style={{
-              borderColor: enlargedNote.color === 'emerald' ? '#10b981' :
-                           enlargedNote.color === 'rose' ? '#f43f5e' :
-                           enlargedNote.color === 'blue' ? '#0ea5e9' :
-                           enlargedNote.color === 'purple' ? '#a855f7' : '#f59e0b'
+              borderColor:
+                enlargedNote.color === 'emerald'
+                  ? '#10b981'
+                  : enlargedNote.color === 'rose'
+                  ? '#f43f5e'
+                  : enlargedNote.color === 'blue'
+                  ? '#0ea5e9'
+                  : enlargedNote.color === 'purple'
+                  ? '#a855f7'
+                  : '#f59e0b',
             }}
           >
-            {/* 3D Pushpin Graphic */}
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
               <div className="w-8 h-8 rounded-full bg-emerald-500 ring-4 ring-emerald-200 dark:ring-emerald-900 shadow-xl flex items-center justify-center border-2 border-white relative">
                 <div className="w-2 h-2 rounded-full bg-white absolute top-1.5 left-1.5" />
               </div>
             </div>
 
-            {/* Modal Header Bar with Zoom & Action Controls */}
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-4 pt-2">
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono font-black text-sm rounded-xl border border-emerald-500/20 flex items-center gap-1.5">
@@ -1260,16 +1432,19 @@ export default function SecuredVideoPlayer({
                   <span>{enlargedNote.timestampFormatted}</span>
                 </span>
                 <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  {enlargedNote.tag === 'important' ? 'قاعدة هامة 💡' :
-                   enlargedNote.tag === 'exam_tip' ? 'سؤال متوقع 🎯' :
-                   enlargedNote.tag === 'grammar_rule' ? 'شرح جرامر 📝' :
-                   enlargedNote.tag === 'review_later' ? 'مراجعة لاحقة ⏳' : 'ملاحظة عامة 📌'}
+                  {enlargedNote.tag === 'important'
+                    ? 'قاعدة هامة'
+                    : enlargedNote.tag === 'exam_tip'
+                    ? 'سؤال متوقع'
+                    : enlargedNote.tag === 'grammar_rule'
+                    ? 'شرح جرامر'
+                    : enlargedNote.tag === 'review_later'
+                    ? 'مراجعة لاحقة'
+                    : 'ملاحظة عامة'}
                 </span>
               </div>
 
-              {/* Controls: Zoom In, Zoom Out, Copy, Audio Read, Close */}
               <div className="flex items-center gap-1.5">
-                {/* Zoom Out Button */}
                 <button
                   type="button"
                   onClick={() => setNoteZoomScale((prev) => Math.max(0.85, prev - 0.15))}
@@ -1278,13 +1453,9 @@ export default function SecuredVideoPlayer({
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
-
-                {/* Zoom Indicator */}
                 <span className="text-xs font-mono font-bold px-2 text-slate-500">
                   {Math.round(noteZoomScale * 100)}%
                 </span>
-
-                {/* Zoom In Button */}
                 <button
                   type="button"
                   onClick={() => setNoteZoomScale((prev) => Math.min(2.0, prev + 0.15))}
@@ -1293,8 +1464,6 @@ export default function SecuredVideoPlayer({
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
-
-                {/* Copy Text Button */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1309,8 +1478,6 @@ export default function SecuredVideoPlayer({
                 >
                   <Copy className="w-4 h-4" />
                 </button>
-
-                {/* Read Aloud TTS */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1327,8 +1494,6 @@ export default function SecuredVideoPlayer({
                 >
                   <SpeakerIcon className="w-4 h-4 text-emerald-500" />
                 </button>
-
-                {/* Close Button */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1346,7 +1511,6 @@ export default function SecuredVideoPlayer({
               </div>
             </div>
 
-            {/* Copy Notification Toast */}
             {copyToast && (
               <div className="p-2.5 rounded-xl bg-emerald-500 text-white font-bold text-xs text-center flex items-center justify-center gap-2 animate-fadeIn">
                 <Check className="w-4 h-4" />
@@ -1354,8 +1518,7 @@ export default function SecuredVideoPlayer({
               </div>
             )}
 
-            {/* Enlarged Note Paper Content Body */}
-            <div 
+            <div
               className="space-y-4 p-6 rounded-2xl bg-amber-50/40 dark:bg-slate-950/60 border border-amber-200/60 dark:border-slate-800 transition-transform origin-top"
               style={{ fontSize: `${16 * noteZoomScale}px` }}
             >
@@ -1368,13 +1531,10 @@ export default function SecuredVideoPlayer({
                   {enlargedNote.content}
                 </p>
               ) : (
-                <p className="italic text-slate-400 text-sm">
-                  لا توجد تفاصيل إضافية مكتوبة في هذه الملاحظة.
-                </p>
+                <p className="italic text-slate-400 text-sm">لا توجد تفاصيل إضافية مكتوبة في هذه الملاحظة.</p>
               )}
             </div>
 
-            {/* Enlarged Modal Action Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <span className="text-xs text-slate-400 font-mono">
                 تاريخ التدوين: {new Date(enlargedNote.createdAt).toLocaleString('ar-EG')}
@@ -1395,7 +1555,7 @@ export default function SecuredVideoPlayer({
                 <button
                   type="button"
                   onClick={() => {
-                    seekToExact(enlargedNote.timestampSeconds);
+                    seekExact(enlargedNote.timestampSeconds, true);
                     setEnlargedNote(null);
                     setNoteZoomScale(1);
                     containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1411,20 +1571,18 @@ export default function SecuredVideoPlayer({
         </div>
       )}
 
-      {/* Interactive Note Action / Jump Prompt Modal */}
+      {/* Interactive Note Jump Prompt Modal */}
       {jumpNotePrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-mono font-bold text-xs">
+                <span className="w-10 h-8 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-mono font-bold text-xs">
                   {jumpNotePrompt.timestampFormatted}
                 </span>
-                <h4 className="text-base font-black text-slate-900 dark:text-white truncate">
-                  {jumpNotePrompt.title}
-                </h4>
+                <h4 className="text-base font-black text-slate-900 dark:text-white truncate">{jumpNotePrompt.title}</h4>
               </div>
-              <button onClick={() => setJumpNotePrompt(null)} className="text-slate-400 hover:text-slate-600">
+              <button type="button" onClick={() => setJumpNotePrompt(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1461,22 +1619,30 @@ export default function SecuredVideoPlayer({
         </div>
       )}
 
-      {/* Modal: Add Timestamp Note */}
+      {/* Modal: Add / Edit Timestamp Note */}
       {isNoteModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl space-y-4 animate-fadeIn">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h4 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <BookmarkPlus className="w-5 h-5 text-emerald-600" />
-                تدوين بطاقة عند الدقيقة [{formatVideoTime(noteTimestamp)}]
+                <span>
+                  {editingNoteId ? 'تعديل الملاحظة' : 'تدوين بطاقة'} عند الدقيقة [{formatVideoTime(noteTimestamp)}]
+                </span>
               </h4>
-              <button onClick={() => setIsNoteModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNoteModalOpen(false);
+                  setEditingNoteId(null);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
                 ✕
               </button>
             </div>
 
             <form onSubmit={handleSaveNoteSubmit} className="space-y-3.5">
-              {/* Note Tag Selection */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                   نوع البطاقة والتصنيف
@@ -1505,7 +1671,6 @@ export default function SecuredVideoPlayer({
                 </div>
               </div>
 
-              {/* Color Theme Selector */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                   لون البطاقة المميز
@@ -1523,7 +1688,9 @@ export default function SecuredVideoPlayer({
                       key={c.id}
                       onClick={() => setSelectedColor(c.id)}
                       className={`w-7 h-7 rounded-xl ${c.bg} transition-transform flex items-center justify-center ${
-                        selectedColor === c.id ? 'scale-125 ring-2 ring-slate-900 dark:ring-white shadow-md' : 'opacity-70 hover:opacity-100'
+                        selectedColor === c.id
+                          ? 'scale-125 ring-2 ring-slate-900 dark:ring-white shadow-md'
+                          : 'opacity-70 hover:opacity-100'
                       }`}
                       title={c.name}
                     >
@@ -1563,7 +1730,10 @@ export default function SecuredVideoPlayer({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsNoteModalOpen(false)}
+                  onClick={() => {
+                    setIsNoteModalOpen(false);
+                    setEditingNoteId(null);
+                  }}
                   className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl"
                 >
                   إلغاء
@@ -1572,7 +1742,7 @@ export default function SecuredVideoPlayer({
                   type="submit"
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md"
                 >
-                  حفظ البطاقة
+                  {editingNoteId ? 'حفظ التعديلات' : 'حفظ البطاقة'}
                 </button>
               </div>
             </form>

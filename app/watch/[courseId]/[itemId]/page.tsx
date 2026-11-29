@@ -567,7 +567,6 @@ export default function WatchLessonPage() {
                 if (currentItem?.itemType === 'video') {
                   return (
                     <SecuredVideoPlayer
-                      videoIdOrUrl={currentItem.obfuscatedVideoId || currentItem.directVideoUrl || 'M7lc1UVf-VE'}
                       itemId={currentItem.id}
                       courseId={courseId}
                       sourceType={currentItem.videoSourceType || 'internal_secured'}

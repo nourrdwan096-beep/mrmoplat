@@ -77,20 +77,18 @@ export async function getCourseDetails(courseId: string) {
 
   if (unitsError) throw new Error(unitsError.message);
 
-  // Sort items inside units and strip protected media links if caller lacks access
+  const canExposeRawVideoSource = Boolean(session?.isStaff);
+
+  // Sort items inside units and strip protected media links & video URLs cleanly
   const formattedUnits = units?.map(u => ({
     ...u,
     items: (u.items || [])
-      .map((it: any) =>
-        canViewMedia
-          ? it
-          : {
-              ...it,
-              obfuscated_video_id: '',
-              direct_video_url: '',
-              pdf_attachment_url: '',
-            }
-      )
+      .map((it: any) => ({
+        ...it,
+        obfuscated_video_id: canExposeRawVideoSource ? (it.obfuscated_video_id || '') : '',
+        direct_video_url: canExposeRawVideoSource ? (it.direct_video_url || '') : '',
+        pdf_attachment_url: canViewMedia ? (it.pdf_attachment_url || '') : '',
+      }))
       .sort((a: any, b: any) => a.order_index - b.order_index)
   })) || [];
 
