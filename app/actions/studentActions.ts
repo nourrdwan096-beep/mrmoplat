@@ -2588,7 +2588,7 @@ export async function saveStudentItemProgressAction(payload: {
       // Strictly resolve canonical item from DB
       const { data: itemRow } = await supabaseAdmin
         .from('unit_items')
-        .select('id, course_id, unit_id, item_type, order_index, is_prerequisite_required, start_date, end_date')
+        .select('*')
         .eq('id', itemId)
         .maybeSingle();
 

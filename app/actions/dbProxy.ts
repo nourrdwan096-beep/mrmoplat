@@ -932,7 +932,7 @@ export async function fetchSecuredStudentQuestionsServer(itemId: string): Promis
 
     const { data: itemMeta } = await supabaseAdmin
       .from('unit_items')
-      .select('id, course_id, unit_id, item_type, order_index, is_prerequisite_required, start_date, end_date, max_exam_attempts')
+      .select('*')
       .eq('id', itemId)
       .maybeSingle();
 
@@ -1248,7 +1248,7 @@ export async function submitAndGradeExamServer(payload: {
     // 1. Fetch item configuration authoritatively from DB (NEVER trust client courseId!)
     const { data: itemData, error: itemErr } = await supabaseAdmin
       .from('unit_items')
-      .select('id, course_id, unit_id, item_type, order_index, is_prerequisite_required, start_date, end_date, passing_score_percentage, max_exam_attempts, total_marks')
+      .select('*')
       .eq('id', itemId)
       .maybeSingle();
 
@@ -1986,7 +1986,7 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
 
     const { data: itemMeta } = await supabaseAdmin
       .from('unit_items')
-      .select('id, course_id, unit_id, item_type, order_index, is_prerequisite_required, start_date, end_date')
+      .select('*')
       .eq('id', itemId)
       .maybeSingle();
 
@@ -2993,7 +2993,7 @@ export async function resolveVideoPlaybackTicketServer(
 
     const { data: itemRow, error } = await supabaseAdmin
       .from('unit_items')
-      .select('id, unit_id, course_id, item_type, start_date, end_date, is_prerequisite_required, video_source_type, obfuscated_video_id, direct_video_url, duration_minutes')
+      .select('*')
       .eq('id', itemId)
       .maybeSingle();
 
@@ -3017,10 +3017,18 @@ export async function resolveVideoPlaybackTicketServer(
       }
     }
 
-    const candidateRaw = itemRow.obfuscated_video_id || itemRow.direct_video_url || '';
-    const cleanId = extractCleanVideoId(deobfuscateVideoIdentifier(candidateRaw)) || extractCleanVideoId(itemRow.direct_video_url || '');
+    const isValidYtId = (v: string) => /^[a-zA-Z0-9_-]{11}$/.test(v);
+    let cleanId = '';
+    if (itemRow.obfuscated_video_id) {
+      const fromObf = extractCleanVideoId(deobfuscateVideoIdentifier(String(itemRow.obfuscated_video_id)));
+      if (isValidYtId(fromObf)) cleanId = fromObf;
+    }
+    if (!cleanId && itemRow.direct_video_url) {
+      const fromDirect = extractCleanVideoId(deobfuscateVideoIdentifier(String(itemRow.direct_video_url)));
+      if (isValidYtId(fromDirect)) cleanId = fromDirect;
+    }
 
-    if (!cleanId || !/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
+    if (!cleanId) {
       return { success: false, error: 'رابط الفيديو غير مهيأ أو غير صالح للتشغيل.' };
     }
 

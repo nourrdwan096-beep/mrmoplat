@@ -30,9 +30,9 @@ export function extractCleanVideoId(input: string): string {
     return trimmed;
   }
 
-  // URLs (youtube.com, youtu.be, shorts, embeds)
+  // URLs (youtube.com, youtu.be, shorts, live, embeds)
   const patterns = [
-    /(?:youtu\.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=)([^#&?]*)/,
+    /(?:youtu\.be\/|v\/|u\/\w\/|embed\/|shorts\/|live\/|watch\?v=)([^#&?\/]*)/,
     /[?&]v=([^&#]*)/,
     /embed\/([^/?#]+)/,
   ];
