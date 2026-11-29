@@ -77,7 +77,10 @@ export async function getCourseDetails(courseId: string) {
 
   if (unitsError) throw new Error(unitsError.message);
 
-  const canExposeRawVideoSource = Boolean(session?.isStaff);
+  const canExposeRawVideoSource = Boolean(
+    session?.isTeacher ||
+    (session?.isStaff && canAssistantAccessAnyCoursePerm(session, courseId, ['canAddVideos', 'canEditCourseSettings', 'canTransferContent']))
+  );
 
   // Sort items inside units and strip protected media links & video URLs cleanly
   const formattedUnits = units?.map(u => ({

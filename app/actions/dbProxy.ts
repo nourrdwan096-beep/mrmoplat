@@ -108,7 +108,7 @@ async function checkStudentItemAccessServer(
 
   const { data: courseRow } = await supabaseAdmin
     .from('courses')
-    .select('id, is_published, publish_date, expiry_date, description')
+    .select('*')
     .eq('id', itemRow.course_id)
     .maybeSingle();
 
@@ -365,9 +365,9 @@ function parseCourseFromRow(row: any): any {
   }
 
   return {
-    id: row.id,
-    title: row.title,
-    slug: row.slug || row.title.toLowerCase().replace(/\s+/g, '-'),
+    id: row?.id || '',
+    title: row?.title || '',
+    slug: row?.slug || (row?.title ? String(row.title).toLowerCase().replace(/\s+/g, '-') : ''),
     description,
     coverImage: (row.cover_image_url && !row.cover_image_url.startsWith('idb://'))
       ? row.cover_image_url
@@ -627,7 +627,10 @@ export async function fetchItemsServer(unitId: string): Promise<any[]> {
     const session = await getServerSession();
     const courseId = rows[0]?.course_id;
     const canViewMedia = courseId ? await hasCourseContentAccess(session, courseId) : Boolean(session?.isStaff);
-    const canExposeRawVideoSource = Boolean(session?.isStaff);
+    const canExposeRawVideoSource = Boolean(
+      session?.isTeacher ||
+      (session?.isStaff && courseId && canAssistantAccessAnyCoursePerm(session, courseId, ['canAddVideos', 'canEditCourseSettings', 'canTransferContent']))
+    );
 
     return rows.map((i: any) => ({
       id: i.id,
@@ -816,7 +819,10 @@ export async function fetchItemByIdServer(itemId: string): Promise<any | null> {
 
     const session = await getServerSession();
     const canViewMedia = await hasCourseContentAccess(session, data.course_id);
-    const canExposeRawVideoSource = Boolean(session?.isStaff);
+    const canExposeRawVideoSource = Boolean(
+      session?.isTeacher ||
+      (session?.isStaff && data.course_id && canAssistantAccessAnyCoursePerm(session, data.course_id, ['canAddVideos', 'canEditCourseSettings', 'canTransferContent']))
+    );
 
     return {
       id: data.id,
