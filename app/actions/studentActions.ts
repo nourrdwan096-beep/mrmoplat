@@ -3115,6 +3115,18 @@ export async function requestOrCheckPasswordResetAction(params: {
     const requestId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
 
+    // Remove older inactive/duplicate password reset records for this same student so each student appears once
+    try {
+      const staleIds = (logs || []).map((r: any) => r.id).filter(Boolean);
+      if (staleIds.length > 0) {
+        await supabaseAdmin
+          .from('audit_logs')
+          .delete()
+          .eq('target_entity', 'password_reset')
+          .in('id', staleIds);
+      }
+    } catch {}
+
     const { error: insertErr } = await supabaseAdmin.from('audit_logs').insert([{
       actor_id: student.id,
       actor_name: student.full_name,
@@ -3261,23 +3273,35 @@ export async function completeStudentPasswordResetAction(params: {
       return { success: false, message: 'تعذر حفظ كلمة المرور الجديدة: ' + updateErr.message };
     }
 
-    // Atomically consume & invalidate all approved/pending reset rows so permission is strictly one-time
+    // Atomically consume the approved row and delete any other stale/duplicate reset rows for this student
+    const extraResetIds: string[] = [];
     for (const row of logs || []) {
       const d = row.details || {};
-      if (d.status === 'approved' || d.status === 'pending') {
+      if (row.id === approvedRow.id) {
         await supabaseAdmin
           .from('audit_logs')
           .update({
-            action_type: d.status === 'approved' ? 'PASSWORD_RESET_COMPLETED' : 'PASSWORD_RESET_SUPERSEDED',
+            action_type: 'PASSWORD_RESET_COMPLETED',
             details: {
               ...d,
-              status: d.status === 'approved' ? 'completed' : 'superseded',
+              status: 'completed',
               completedAt: nowIso,
               completedDeviceFp: cleanFp || null,
             },
           })
           .eq('id', row.id);
+      } else {
+        extraResetIds.push(row.id);
       }
+    }
+    if (extraResetIds.length > 0) {
+      try {
+        await supabaseAdmin
+          .from('audit_logs')
+          .delete()
+          .eq('target_entity', 'password_reset')
+          .in('id', extraResetIds);
+      } catch {}
     }
 
     // Security Audit Log (Zero-Knowledge: never logs any password)
@@ -3356,7 +3380,7 @@ export async function fetchPasswordResetRequestsAction(): Promise<{
       .select('id, actor_id, actor_name, action_type, target_id, details, created_at')
       .eq('target_entity', 'password_reset')
       .order('created_at', { ascending: false })
-      .limit(250);
+      .limit(500);
 
     if (error) {
       return { success: false, requests: [], message: error.message };
@@ -3376,7 +3400,9 @@ export async function fetchPasswordResetRequestsAction(): Promise<{
     }
 
     const nowMs = Date.now();
-    const mapped: PasswordResetRequestItem[] = (logs || [])
+    const supersededRowIds: string[] = [];
+
+    const mappedAll: PasswordResetRequestItem[] = (logs || [])
       .map((row: any) => {
         const d = row.details || {};
         const sid = row.target_id || d.studentId || row.actor_id;
@@ -3384,6 +3410,9 @@ export async function fetchPasswordResetRequestsAction(): Promise<{
         let status = (d.status || 'pending') as PasswordResetRequestItem['status'];
         if (status === 'approved' && d.expiresAt && new Date(d.expiresAt).getTime() <= nowMs) {
           status = 'expired';
+        }
+        if (status === 'superseded') {
+          supersededRowIds.push(row.id);
         }
         const rawEmail = prof?.email || d.studentEmail || '';
         return {
@@ -3417,14 +3446,44 @@ export async function fetchPasswordResetRequestsAction(): Promise<{
       rejected: 4,
     };
 
-    mapped.sort((a, b) => {
+    mappedAll.sort((a, b) => {
       const pa = priorityOrder[a.status] ?? 9;
       const pb = priorityOrder[b.status] ?? 9;
       if (pa !== pb) return pa - pb;
       return new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime();
     });
 
-    return { success: true, requests: mapped };
+    // Strict deduplication: keep strictly ONE record per student and prune stale duplicate rows from audit_logs
+    const seenStudents = new Set<string>();
+    const deduplicated: PasswordResetRequestItem[] = [];
+    const duplicateRowIds: string[] = [...supersededRowIds];
+
+    for (const item of mappedAll) {
+      const dedupeKey = (item.studentId || item.studentEmail || item.id).trim().toLowerCase();
+      if (seenStudents.has(dedupeKey)) {
+        duplicateRowIds.push(item.id);
+      } else {
+        seenStudents.add(dedupeKey);
+        deduplicated.push(item);
+      }
+    }
+
+    if (duplicateRowIds.length > 0) {
+      try {
+        for (let i = 0; i < duplicateRowIds.length; i += 100) {
+          const chunk = duplicateRowIds.slice(i, i + 100);
+          await supabaseAdmin
+            .from('audit_logs')
+            .delete()
+            .eq('target_entity', 'password_reset')
+            .in('id', chunk);
+        }
+      } catch (cleanupErr) {
+        console.warn('Password reset duplicate cleanup warning:', cleanupErr);
+      }
+    }
+
+    return { success: true, requests: deduplicated };
   } catch (err: any) {
     console.error('fetchPasswordResetRequestsAction error:', err);
     return { success: false, requests: [], message: err.message };
@@ -3468,13 +3527,14 @@ export async function authorizeStudentPasswordResetByTeacherAction(studentId: st
       .order('created_at', { ascending: false })
       .limit(20);
 
-    let updatedTargetRow = false;
+    let keptRowId: string | null = null;
+    const rowsToDelete: string[] = [];
 
     for (const row of existingLogs || []) {
       const d = row.details || {};
       const matchesTarget = requestId ? (d.requestId === requestId || row.id === requestId) : d.status === 'pending';
 
-      if (matchesTarget && !updatedTargetRow && (d.status === 'pending' || d.status === 'approved')) {
+      if (!keptRowId && (matchesTarget || (existingLogs || []).length === 1)) {
         await supabaseAdmin
           .from('audit_logs')
           .update({
@@ -3488,19 +3548,23 @@ export async function authorizeStudentPasswordResetByTeacherAction(studentId: st
             },
           })
           .eq('id', row.id);
-        updatedTargetRow = true;
-      } else if (d.status === 'pending' || d.status === 'approved') {
-        await supabaseAdmin
-          .from('audit_logs')
-          .update({
-            action_type: 'PASSWORD_RESET_SUPERSEDED',
-            details: { ...d, status: 'superseded' },
-          })
-          .eq('id', row.id);
+        keptRowId = row.id;
+      } else {
+        rowsToDelete.push(row.id);
       }
     }
 
-    if (!updatedTargetRow) {
+    if (rowsToDelete.length > 0) {
+      try {
+        await supabaseAdmin
+          .from('audit_logs')
+          .delete()
+          .eq('target_entity', 'password_reset')
+          .in('id', rowsToDelete);
+      } catch {}
+    }
+
+    if (!keptRowId) {
       await supabaseAdmin.from('audit_logs').insert([{
         actor_id: cleanId,
         actor_name: student.full_name,
@@ -3582,9 +3646,12 @@ export async function revokePasswordResetByTeacherAction(requestId: string, stud
       .limit(50);
 
     const nowIso = new Date().toISOString();
+    let updatedId: string | null = null;
+    const duplicateIdsToDelete: string[] = [];
+
     for (const row of logs || []) {
       const d = row.details || {};
-      if ((d.requestId === requestId || row.id === requestId) || (!requestId && (d.status === 'pending' || d.status === 'approved'))) {
+      if (!updatedId && ((d.requestId === requestId || row.id === requestId) || (!requestId && (d.status === 'pending' || d.status === 'approved')))) {
         await supabaseAdmin
           .from('audit_logs')
           .update({
@@ -3598,7 +3665,20 @@ export async function revokePasswordResetByTeacherAction(requestId: string, stud
             },
           })
           .eq('id', row.id);
+        updatedId = row.id;
+      } else {
+        duplicateIdsToDelete.push(row.id);
       }
+    }
+
+    if (duplicateIdsToDelete.length > 0) {
+      try {
+        await supabaseAdmin
+          .from('audit_logs')
+          .delete()
+          .eq('target_entity', 'password_reset')
+          .in('id', duplicateIdsToDelete);
+      } catch {}
     }
 
     return { success: true, message: 'تم إلغاء / رفض إذن تغيير كلمة المرور لهذا الحساب.' };
@@ -3717,5 +3797,159 @@ export async function bulkRevokePasswordResetByTeacherAction(
     };
   } catch (err: any) {
     return { success: false, revokedCount: 0, message: err?.message || 'حدث خطأ أثناء الإلغاء الجماعي' };
+  }
+}
+
+export async function deletePasswordResetRequestsAction(rowIds: string[]): Promise<{
+  success: boolean;
+  deletedCount: number;
+  message: string;
+}> {
+  try {
+    const session = await requireStaffSession();
+    if (!session || (!session.isTeacher && !hasAssistantStudentPerm(session, 'canHandlePasswordResets'))) {
+      return { success: false, deletedCount: 0, message: 'غير مصرح لك بحذف سجلات استعادة كلمة المرور.' };
+    }
+
+    const cleanIds = Array.from(new Set((rowIds || []).map((id) => (id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, deletedCount: 0, message: 'لم يتم تحديد أي سجلات للحذف.' };
+    }
+
+    let deletedCount = 0;
+    for (let i = 0; i < cleanIds.length; i += 100) {
+      const chunk = cleanIds.slice(i, i + 100);
+      const { data: deletedRows, error } = await supabaseAdmin
+        .from('audit_logs')
+        .delete()
+        .eq('target_entity', 'password_reset')
+        .in('id', chunk)
+        .select('id');
+
+      if (error) {
+        return { success: false, deletedCount, message: error.message || 'تعذر الحذف من قاعدة البيانات.' };
+      }
+      deletedCount += (deletedRows || []).length;
+    }
+
+    return {
+      success: true,
+      deletedCount,
+      message: `تم حذف (${deletedCount}) سجل نهائياً من قاعدة البيانات بنجاح.`,
+    };
+  } catch (err: any) {
+    console.error('deletePasswordResetRequestsAction error:', err);
+    return { success: false, deletedCount: 0, message: err?.message || 'حدث خطأ أثناء الحذف من قاعدة البيانات.' };
+  }
+}
+
+export type PasswordResetPurgeCategory =
+  | 'approved'
+  | 'completed'
+  | 'permitted_all'
+  | 'pending'
+  | 'rejected_expired'
+  | 'unpermitted_all'
+  | 'history'
+  | 'all';
+
+export async function purgePasswordResetRequestsByCategoryAction(
+  category: PasswordResetPurgeCategory
+): Promise<{
+  success: boolean;
+  deletedCount: number;
+  message: string;
+}> {
+  try {
+    const session = await requireStaffSession();
+    if (!session || (!session.isTeacher && !hasAssistantStudentPerm(session, 'canHandlePasswordResets'))) {
+      return { success: false, deletedCount: 0, message: 'غير مصرح لك بتنظيف سجل استعادة كلمة المرور.' };
+    }
+
+    if (category === 'all') {
+      const { data: deletedAll, error } = await supabaseAdmin
+        .from('audit_logs')
+        .delete()
+        .eq('target_entity', 'password_reset')
+        .select('id');
+
+      if (error) {
+        return { success: false, deletedCount: 0, message: error.message || 'تعذر تنظيف السجل من قاعدة البيانات.' };
+      }
+      const count = (deletedAll || []).length;
+      return {
+        success: true,
+        deletedCount: count,
+        message: `تم مسح وتنظيف كامل سجل استعادة كلمة المرور (${count} سجل) من قاعدة البيانات بنجاح.`,
+      };
+    }
+
+    const { data: logs, error: fetchError } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id, details, created_at')
+      .eq('target_entity', 'password_reset')
+      .limit(1000);
+
+    if (fetchError) {
+      return { success: false, deletedCount: 0, message: fetchError.message };
+    }
+
+    const nowMs = Date.now();
+    const targetIds: string[] = [];
+
+    for (const row of logs || []) {
+      const d = (row as any).details || {};
+      let status = (d.status || 'pending') as PasswordResetRequestItem['status'];
+      if (status === 'approved' && d.expiresAt && new Date(d.expiresAt).getTime() <= nowMs) {
+        status = 'expired';
+      }
+
+      const matches =
+        status === 'superseded' ||
+        (category === 'approved' && status === 'approved') ||
+        (category === 'completed' && status === 'completed') ||
+        (category === 'permitted_all' && (status === 'approved' || status === 'completed')) ||
+        (category === 'pending' && status === 'pending') ||
+        (category === 'rejected_expired' && (status === 'rejected' || status === 'expired')) ||
+        (category === 'unpermitted_all' && (status === 'pending' || status === 'rejected' || status === 'expired')) ||
+        (category === 'history' && (status === 'completed' || status === 'rejected' || status === 'expired'));
+
+      if (matches) {
+        targetIds.push((row as any).id);
+      }
+    }
+
+    if (targetIds.length === 0) {
+      return {
+        success: true,
+        deletedCount: 0,
+        message: 'لا توجد سجلات مطابقة لهذا التصنيف في قاعدة البيانات.',
+      };
+    }
+
+    let deletedCount = 0;
+    for (let i = 0; i < targetIds.length; i += 100) {
+      const chunk = targetIds.slice(i, i + 100);
+      const { data: deletedRows, error: delErr } = await supabaseAdmin
+        .from('audit_logs')
+        .delete()
+        .eq('target_entity', 'password_reset')
+        .in('id', chunk)
+        .select('id');
+
+      if (delErr) {
+        return { success: false, deletedCount, message: delErr.message };
+      }
+      deletedCount += (deletedRows || []).length;
+    }
+
+    return {
+      success: true,
+      deletedCount,
+      message: `تم حذف (${deletedCount}) سجل نهائياً من قاعدة البيانات لتخفيف الحمل.`,
+    };
+  } catch (err: any) {
+    console.error('purgePasswordResetRequestsByCategoryAction error:', err);
+    return { success: false, deletedCount: 0, message: err?.message || 'حدث خطأ أثناء تنظيف قاعدة البيانات.' };
   }
 }

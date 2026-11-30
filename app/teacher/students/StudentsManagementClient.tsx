@@ -23,8 +23,11 @@ import {
   revokePasswordResetByTeacher,
   bulkAuthorizePasswordResetByTeacher,
   bulkRevokePasswordResetByTeacher,
+  deletePasswordResetRequests,
+  purgePasswordResetRequestsByCategory,
   StudentProfile,
   PasswordResetRequestItem,
+  PasswordResetPurgeCategory,
 } from '@/lib/studentService';
 import { useAuth } from '@/context/AuthContext';
 import { sendMessage } from '@/lib/messagingService';
@@ -100,9 +103,17 @@ export default function StudentsManagementClient() {
   const [isBulkStudentLoading, setIsBulkStudentLoading] = useState(false);
   const [selectedResetIds, setSelectedResetIds] = useState<string[]>([]);
   const [isBulkResetProcessing, setIsBulkResetProcessing] = useState(false);
-  const [resetFilter, setResetFilter] = useState<'all' | 'pending' | 'approved' | 'history'>('all');
+  const [resetFilter, setResetFilter] = useState<'all' | 'pending' | 'approved' | 'completed' | 'rejected_expired'>('all');
   const [resetActionId, setResetActionId] = useState<string | null>(null);
   const [resetFeedback, setResetFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [resetPurgeConfirm, setResetPurgeConfirm] = useState<{
+    mode: 'ids' | 'category';
+    ids?: string[];
+    category?: PasswordResetPurgeCategory;
+    title: string;
+    description: string;
+    count: number;
+  } | null>(null);
 
   // Delete Target & Modal State
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -366,12 +377,17 @@ export default function StudentsManagementClient() {
     if (!matchesText) return false;
     if (resetFilter === 'pending') return r.status === 'pending';
     if (resetFilter === 'approved') return r.status === 'approved';
-    if (resetFilter === 'history') return r.status === 'completed' || r.status === 'expired' || r.status === 'rejected';
+    if (resetFilter === 'completed') return r.status === 'completed';
+    if (resetFilter === 'rejected_expired') return r.status === 'expired' || r.status === 'rejected';
     return true;
   });
   const pendingResetRequests = resetRequests.filter(r => r.status === 'pending');
   const pendingResetCount = pendingResetRequests.length;
   const approvedResetCount = resetRequests.filter(r => r.status === 'approved').length;
+  const completedResetCount = resetRequests.filter(r => r.status === 'completed').length;
+  const rejectedExpiredResetCount = resetRequests.filter(r => r.status === 'rejected' || r.status === 'expired').length;
+  const permittedAllResetCount = approvedResetCount + completedResetCount;
+  const unpermittedAllResetCount = pendingResetCount + rejectedExpiredResetCount;
 
   // --- ACTIONS ---
   const toggleSelection = (id: string) => {
@@ -681,6 +697,31 @@ export default function StudentsManagementClient() {
       }
     } catch (err: any) {
       setResetFeedback({ type: 'error', text: err?.message || 'حدث خطأ أثناء الإلغاء الجماعي' });
+    } finally {
+      setIsBulkResetProcessing(false);
+    }
+  };
+
+  const executeResetPurge = async () => {
+    if (!resetPurgeConfirm || isBulkResetProcessing) return;
+    setIsBulkResetProcessing(true);
+    setResetFeedback(null);
+    try {
+      const res =
+        resetPurgeConfirm.mode === 'ids'
+          ? await deletePasswordResetRequests(resetPurgeConfirm.ids || [])
+          : await purgePasswordResetRequestsByCategory(resetPurgeConfirm.category || 'all');
+
+      if (res.success) {
+        setResetFeedback({ type: 'success', text: res.message });
+        setSelectedResetIds([]);
+        setResetPurgeConfirm(null);
+        await loadResetRequests();
+      } else {
+        setResetFeedback({ type: 'error', text: res.message || 'تعذر الحذف من قاعدة البيانات.' });
+      }
+    } catch (err: any) {
+      setResetFeedback({ type: 'error', text: err?.message || 'حدث خطأ أثناء الحذف من قاعدة البيانات.' });
     } finally {
       setIsBulkResetProcessing(false);
     }
@@ -1422,65 +1463,174 @@ export default function StudentsManagementClient() {
 
             {/* Filter Pills & Bulk Selection Bar */}
             {resetRequests.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => { setResetFilter('all'); setSelectedResetIds([]); }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'all' ? 'bg-violet-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
-                  >
-                    الكل ({resetRequests.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setResetFilter('pending'); setSelectedResetIds([]); }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'pending' ? 'bg-amber-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
-                  >
-                    بانتظار السماح ({pendingResetCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setResetFilter('approved'); setSelectedResetIds([]); }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'approved' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
-                  >
-                    مسموح حالياً ({approvedResetCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setResetFilter('history'); setSelectedResetIds([]); }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'history' ? 'bg-slate-700 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
-                  >
-                    السجل السابق
-                  </button>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setResetFilter('all'); setSelectedResetIds([]); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'all' ? 'bg-violet-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
+                    >
+                      الكل ({resetRequests.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setResetFilter('pending'); setSelectedResetIds([]); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'pending' ? 'bg-amber-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
+                    >
+                      بانتظار السماح ({pendingResetCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setResetFilter('approved'); setSelectedResetIds([]); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'approved' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
+                    >
+                      مسموح حالياً ({approvedResetCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setResetFilter('completed'); setSelectedResetIds([]); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'completed' ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
+                    >
+                      تم التغيير ({completedResetCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setResetFilter('rejected_expired'); setSelectedResetIds([]); }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${resetFilter === 'rejected_expired' ? 'bg-rose-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}
+                    >
+                      مرفوض / منتهي ({rejectedExpiredResetCount})
+                    </button>
+                  </div>
+
+                  {filteredResetRequests.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      {filteredResetRequests.some(r => r.status === 'pending') && (
+                        <button
+                          type="button"
+                          onClick={selectAllPendingResets}
+                          className="px-3 py-1.5 rounded-xl text-xs font-black bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 hover:bg-amber-100 transition-colors"
+                        >
+                          {filteredResetRequests.filter(r => r.status === 'pending').every(r => selectedResetIds.includes(r.id))
+                            ? 'إلغاء تحديد المنتظرين'
+                            : `تحديد كل المنتظرين (${filteredResetRequests.filter(r => r.status === 'pending').length})`}
+                        </button>
+                      )}
+
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none px-2 py-1">
+                        <input
+                          type="checkbox"
+                          checked={selectedResetIds.length === filteredResetRequests.length && filteredResetRequests.length > 0}
+                          onChange={selectAllVisibleResets}
+                          className="w-5 h-5 rounded-md border-slate-300 text-violet-600 focus:ring-violet-500"
+                        />
+                        <span className="font-bold text-slate-600 dark:text-slate-300 text-xs sm:text-sm">
+                          تحديد الكل ({filteredResetRequests.length})
+                        </span>
+                      </label>
+                    </div>
+                  )}
                 </div>
 
-                {filteredResetRequests.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-3">
-                    {filteredResetRequests.some(r => r.status === 'pending') && (
+                {/* Real Database Purge Toolbar (Separates Permitted vs Unpermitted cleanup) */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-black text-slate-700 dark:text-slate-200">
+                    <Trash2 className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span>تنظيف السجل من قاعدة البيانات (لتخفيف الحمل):</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {permittedAllResetCount > 0 && (
                       <button
                         type="button"
-                        onClick={selectAllPendingResets}
-                        className="px-3 py-1.5 rounded-xl text-xs font-black bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 hover:bg-amber-100 transition-colors"
+                        disabled={isBulkResetProcessing}
+                        onClick={() =>
+                          setResetPurgeConfirm({
+                            mode: 'category',
+                            category: 'permitted_all',
+                            count: permittedAllResetCount,
+                            title: 'حذف جميع من تم السماح لهم',
+                            description:
+                              'سيتم حذف جميع السجلات المسموح لها حالياً أو التي أتمت تغيير كلمة المرور نهائياً من قاعدة البيانات (لن تتأثر كلمات مرور الطلاب الحالية).',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100 transition-colors"
                       >
-                        {filteredResetRequests.filter(r => r.status === 'pending').every(r => selectedResetIds.includes(r.id))
-                          ? 'إلغاء تحديد المنتظرين'
-                          : `تحديد كل المنتظرين (${filteredResetRequests.filter(r => r.status === 'pending').length})`}
+                        حذف من تم السماح لهم ({permittedAllResetCount})
                       </button>
                     )}
-
-                    <label className="inline-flex items-center gap-2 cursor-pointer select-none px-2 py-1">
-                      <input
-                        type="checkbox"
-                        checked={selectedResetIds.length === filteredResetRequests.length && filteredResetRequests.length > 0}
-                        onChange={selectAllVisibleResets}
-                        className="w-5 h-5 rounded-md border-slate-300 text-violet-600 focus:ring-violet-500"
-                      />
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-xs sm:text-sm">
-                        تحديد الكل ({filteredResetRequests.length})
-                      </span>
-                    </label>
+                    {unpermittedAllResetCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBulkResetProcessing}
+                        onClick={() =>
+                          setResetPurgeConfirm({
+                            mode: 'category',
+                            category: 'unpermitted_all',
+                            count: unpermittedAllResetCount,
+                            title: 'حذف جميع من لم يُسمح لهم',
+                            description:
+                              'سيتم حذف جميع طلبات الانتظار والطلبات المرفوضة والمنتهية نهائياً من قاعدة البيانات.',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl text-xs font-black bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 hover:bg-amber-100 transition-colors"
+                      >
+                        حذف من لم يُسمح لهم ({unpermittedAllResetCount})
+                      </button>
+                    )}
+                    {completedResetCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBulkResetProcessing}
+                        onClick={() =>
+                          setResetPurgeConfirm({
+                            mode: 'category',
+                            category: 'completed',
+                            count: completedResetCount,
+                            title: 'حذف من أتمّوا التغيير فقط',
+                            description: 'سيتم حذف سجلات الطلاب الذين قاموا بالفعل بتغيير كلمة المرور بنجاح من قاعدة البيانات.',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        حذف المكتملين ({completedResetCount})
+                      </button>
+                    )}
+                    {rejectedExpiredResetCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBulkResetProcessing}
+                        onClick={() =>
+                          setResetPurgeConfirm({
+                            mode: 'category',
+                            category: 'rejected_expired',
+                            count: rejectedExpiredResetCount,
+                            title: 'حذف المرفوضين والمنتهين',
+                            description: 'سيتم حذف جميع السجلات المرفوضة والمنتهية الصلاحية نهائياً من قاعدة البيانات.',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 transition-colors"
+                      >
+                        حذف المرفوض/المنتهي ({rejectedExpiredResetCount})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBulkResetProcessing}
+                      onClick={() =>
+                        setResetPurgeConfirm({
+                          mode: 'category',
+                          category: 'all',
+                          count: resetRequests.length,
+                          title: 'تنظيف السجل بالكامل',
+                          description: 'سيتم حذف كافة سجلات استعادة كلمة المرور الحالية نهائياً من قاعدة البيانات لتخفيف الحمل.',
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+                    >
+                      تنظيف الكل ({resetRequests.length})
+                    </button>
                   </div>
-                )}
+                </div>
               </div>
             )}
 
@@ -1513,9 +1663,26 @@ export default function StudentsManagementClient() {
                     type="button"
                     disabled={isBulkResetProcessing}
                     onClick={handleBulkRevokeResets}
-                    className="px-3.5 py-2 bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300 hover:bg-rose-200 rounded-xl text-xs font-bold transition-colors disabled:opacity-60"
+                    className="px-3.5 py-2 bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 hover:bg-amber-200 rounded-xl text-xs font-bold transition-colors disabled:opacity-60"
                   >
                     رفض / إلغاء المحددين
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBulkResetProcessing}
+                    onClick={() =>
+                      setResetPurgeConfirm({
+                        mode: 'ids',
+                        ids: selectedResetIds,
+                        count: selectedResetIds.length,
+                        title: 'حذف السجلات المحددة من قاعدة البيانات',
+                        description: `هل أنت متأكد من حذف (${selectedResetIds.length}) سجل نهائياً من قاعدة البيانات؟`,
+                      })
+                    }
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف المحددين نهائياً ({selectedResetIds.length})</span>
                   </button>
                   <button
                     type="button"
@@ -1679,6 +1846,25 @@ export default function StudentsManagementClient() {
                             <span>إبلاغ الطالب واتساب</span>
                           </a>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setResetPurgeConfirm({
+                              mode: 'ids',
+                              ids: [req.id],
+                              count: 1,
+                              title: `حذف سجل الطالب (${req.studentName})`,
+                              description: 'سيتم حذف سجل استعادة كلمة المرور لهذا الطالب نهائياً من قاعدة البيانات لتخفيف الحمل.',
+                            })
+                          }
+                          disabled={isBulkResetProcessing}
+                          title="حذف هذا السجل نهائياً من قاعدة البيانات"
+                          className="min-h-[42px] px-3 py-2.5 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/60 rounded-xl font-bold text-xs flex items-center gap-1 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>حذف</span>
+                        </button>
                       </div>
                     </motion.div>
                   );
@@ -2742,6 +2928,50 @@ export default function StudentsManagementClient() {
                   </div>
                 </form>
               )}
+            </motion.div>
+          </div>
+        )}
+
+        {/* Password Reset Database Purge Confirmation Modal */}
+        {resetPurgeConfirm && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm" dir="rtl">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white dark:bg-slate-900 rounded-3xl p-6 md:p-8 w-full max-w-md shadow-2xl border border-rose-200 dark:border-rose-900/60"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+                <Trash2 className="w-7 h-7" />
+              </div>
+              <h3 className="text-xl font-black text-center text-slate-900 dark:text-white mb-2">
+                {resetPurgeConfirm.title}
+              </h3>
+              <p className="text-xs font-bold text-center text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
+                {resetPurgeConfirm.description}
+              </p>
+              <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-center text-xs font-black text-rose-700 dark:text-rose-300 mb-6">
+                سيتم مسح ({resetPurgeConfirm.count}) سجل من قاعدة البيانات نهائياً
+              </div>
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  disabled={isBulkResetProcessing}
+                  onClick={executeResetPurge}
+                  className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                >
+                  {isBulkResetProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                  <span>تأكيد الحذف من القاعدة</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBulkResetProcessing}
+                  onClick={() => setResetPurgeConfirm(null)}
+                  className="px-5 py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-colors"
+                >
+                  إلغاء
+                </button>
+              </div>
             </motion.div>
           </div>
         )}

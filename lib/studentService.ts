@@ -12,11 +12,14 @@ import {
   revokePasswordResetByTeacherAction,
   bulkAuthorizePasswordResetByTeacherAction,
   bulkRevokePasswordResetByTeacherAction,
+  deletePasswordResetRequestsAction,
+  purgePasswordResetRequestsByCategoryAction,
   getStudentRegisteredDevicesAction,
   PasswordResetRequestItem,
+  PasswordResetPurgeCategory,
 } from '@/app/actions/studentActions';
 
-export type { PasswordResetRequestItem };
+export type { PasswordResetRequestItem, PasswordResetPurgeCategory };
 
 export interface LinkedDeviceAccount {
   id: string;
@@ -130,6 +133,14 @@ export async function bulkRevokePasswordResetByTeacher(
   reason?: string
 ) {
   return await bulkRevokePasswordResetByTeacherAction(targets, reason);
+}
+
+export async function deletePasswordResetRequests(rowIds: string[]) {
+  return await deletePasswordResetRequestsAction(rowIds);
+}
+
+export async function purgePasswordResetRequestsByCategory(category: PasswordResetPurgeCategory) {
+  return await purgePasswordResetRequestsByCategoryAction(category);
 }
 
 

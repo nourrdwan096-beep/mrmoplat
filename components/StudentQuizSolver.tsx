@@ -55,7 +55,9 @@ import {
   Crown,
   EyeOff,
   Home,
-  LayoutDashboard
+  LayoutDashboard,
+  LayoutGrid,
+  Zap
 } from 'lucide-react';
 import HonorCertificate from '@/components/HonorCertificate';
 import { ExamCanvasWatermark, ExamCardWatermark, ExamMicroFingerprint } from '@/components/ExamWatermarkOverlay';
@@ -138,8 +140,10 @@ export default function StudentQuizSolver({
     keys: string[];
   } | null>(null);
 
-  // Pre-submission summary modal
+  // Pre-submission summary modal & Collapsible Side Navigator Drawer
   const [showPreSubmitModal, setShowPreSubmitModal] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [sidebarFilter, setSidebarFilter] = useState<'all' | 'unanswered' | 'answered' | 'flagged'>('all');
 
   // Active question filter: 'all' | 'flagged' | 'unanswered'
   const [questionFilter, setQuestionFilter] = useState<'all' | 'flagged' | 'unanswered'>('all');
@@ -185,7 +189,7 @@ export default function StudentQuizSolver({
     if (timeLeft === null) return;
     if (timeLeft <= 0) {
       if (!isSubmitted) {
-        handleSubmit();
+        handleSubmit(true);
       }
       return;
     }
@@ -387,31 +391,62 @@ export default function StudentQuizSolver({
   const passages = questions.filter((q) => q.questionType === 'passage');
   const solvableQuestions = questions.filter((q) => q.questionType !== 'passage');
 
+  // Answer status checks
+  const isQuestionAnswered = React.useCallback((q: QuestionData) => {
+    if (q.questionType === 'mcq' || q.questionType === 'tf') return Boolean(mcqAnswers[q.id]);
+    if (q.questionType === 'multi_select') return Boolean(multiSelectAnswers[q.id]?.length);
+    if (q.questionType === 'word_bank') {
+      return Object.values(wordBankAnswers[q.id] || {}).some((val) => Boolean(val && String(val).trim()));
+    }
+    return Boolean(textAnswers[q.id]?.trim());
+  }, [mcqAnswers, multiSelectAnswers, wordBankAnswers, textAnswers]);
+
   // Filtered questions list
   const displayQuestions = useMemo(() => {
     return solvableQuestions.filter((q) => {
       if (questionFilter === 'flagged') return flaggedQuestions[q.id];
-      if (questionFilter === 'unanswered') {
-        if (q.questionType === 'mcq' || q.questionType === 'tf') return !mcqAnswers[q.id];
-        if (q.questionType === 'multi_select') return !multiSelectAnswers[q.id]?.length;
-        if (q.questionType === 'word_bank') return !Object.keys(wordBankAnswers[q.id] || {}).length;
-        return !textAnswers[q.id]?.trim();
-      }
+      if (questionFilter === 'unanswered') return !isQuestionAnswered(q);
       return true;
     });
-  }, [solvableQuestions, questionFilter, flaggedQuestions, mcqAnswers, multiSelectAnswers, wordBankAnswers, textAnswers]);
+  }, [solvableQuestions, questionFilter, flaggedQuestions, isQuestionAnswered]);
 
-  // Answer status checks
-  const isQuestionAnswered = (q: QuestionData) => {
-    if (q.questionType === 'mcq' || q.questionType === 'tf') return Boolean(mcqAnswers[q.id]);
-    if (q.questionType === 'multi_select') return Boolean(multiSelectAnswers[q.id]?.length);
-    if (q.questionType === 'word_bank') return Object.keys(wordBankAnswers[q.id] || {}).length > 0;
-    return Boolean(textAnswers[q.id]?.trim());
+  const unansweredList = useMemo(
+    () => solvableQuestions
+      .map((q, idx) => ({ q, idx }))
+      .filter(({ q }) => !isQuestionAnswered(q)),
+    [solvableQuestions, isQuestionAnswered]
+  );
+
+  const answeredCount = solvableQuestions.length - unansweredList.length;
+  const unansweredCount = unansweredList.length;
+  const flaggedCount = useMemo(
+    () => solvableQuestions.filter((q) => flaggedQuestions[q.id]).length,
+    [solvableQuestions, flaggedQuestions]
+  );
+
+  // Instant fast-jump helper to reach any question (works in step_by_step & full_list & closes drawers)
+  const jumpToQuestion = (qIndex: number) => {
+    if (solvableQuestions.length === 0) return;
+    const safeIdx = Math.max(0, Math.min(solvableQuestions.length - 1, qIndex));
+    const targetQ = solvableQuestions[safeIdx];
+    if (!targetQ) return;
+
+    setQuestionFilter('all');
+    setShowPreSubmitModal(false);
+    setIsSidebarOpen(false);
+    setActiveQuestionIndex(safeIdx);
+
+    if (viewMode === 'full_list') {
+      setTimeout(() => {
+        const el = document.getElementById(`question_card_${targetQ.id}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    } else {
+      setTimeout(() => {
+        containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    }
   };
-
-  const answeredCount = solvableQuestions.filter(isQuestionAnswered).length;
-  const unansweredCount = solvableQuestions.length - answeredCount;
-  const flaggedCount = solvableQuestions.filter((q) => flaggedQuestions[q.id]).length;
 
   // Single Question Evaluator for Homework (Strictly Server-Verified for Live Students)
   const evaluateHomeworkQuestion = async (q: QuestionData, answerOverride?: any) => {
@@ -607,8 +642,17 @@ export default function StudentQuizSolver({
   };
 
   // Submit and Calculate Score via Authoritative Secured Server Engine
-  const handleSubmit = async () => {
+  const handleSubmit = async (forceOnTimeout = false) => {
     if (solvableQuestions.length === 0 || isSubmitting) return;
+
+    // Prevent manual submission if any question is still unanswered (allowed only on main timer expiry)
+    if (!forceOnTimeout && unansweredCount > 0) {
+      setSubmitError(
+        `لا يمكن تسليم ${isHomework ? 'الواجب' : 'الاختبار'} مع وجود (${unansweredCount}) أسئلة لم يتم الإجابة عليها بعد. اضغط على أي رقم سؤال أحمر للانتقال إليه وحله فوراً.`
+      );
+      setShowPreSubmitModal(true);
+      return;
+    }
 
     if (previewMode) {
       // In teacher preview, perform immediate local grading with full feedback
@@ -973,51 +1017,71 @@ export default function StudentQuizSolver({
               </div>
             </div>
 
-            {/* Unanswered Warning Banner */}
+            {/* Unanswered Warning Banner + Fast Jump Buttons */}
             {unansweredCount > 0 && (
-              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-900/60 flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                <div className="text-xs font-bold text-rose-800 dark:text-rose-300 space-y-0.5">
-                  <p className="font-black">انتبه: لديك {unansweredCount} أسئلة لم تقم بالإجابة عليها بعد!</p>
-                  <p className="opacity-90">يمكنك الضغط على أرقام الأسئلة الحمراء بالأسفل للانتقال إليها مباشرة وحلها قبل التسليم.</p>
+              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-400 dark:border-rose-800 space-y-3">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <div className="text-xs font-bold text-rose-900 dark:text-rose-200 space-y-1">
+                    <p className="font-black text-sm">
+                      لا يمكن تسليم {isHomework ? 'الواجب' : 'الاختبار'} الآن: لديك {unansweredCount} سؤال لم تُجب عليه!
+                    </p>
+                    <p className="opacity-90 leading-relaxed">
+                      يجب حل جميع الأسئلة المتبقية (الملونة بالأحمر) قبل التمكن من التسليم، ولا يتم التسليم التلقائي بدونها إلا عند انتهاء الوقت الأساسي. اضغط على أي سؤال أحمر للوصول السريع إليه:
+                    </p>
+                  </div>
+                </div>
+
+                {/* Clickable Unanswered Fast-Jump Pills */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {unansweredList.map(({ q, idx }) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => jumpToQuestion(idx)}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-sm transition-transform active:scale-95 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Zap className="w-3 h-3" />
+                      <span>سؤال #{idx + 1}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
 
             {/* Interactive Question Grid Matrix */}
             <div>
-              <span className="text-xs font-black text-slate-700 dark:text-slate-300 mb-2.5 block">
-                مصفوفة الأسئلة (اضغط على أي رقم للقفز إليه مباشرة):
-              </span>
+              <div className="flex items-center justify-between flex-wrap gap-2 mb-2.5">
+                <span className="text-xs font-black text-slate-700 dark:text-slate-300">
+                  مصفوفة الأسئلة (اضغط على أي رقم للقفز إليه مباشرة):
+                </span>
+                <div className="flex items-center gap-2 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block" />مُجاب</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block" />لم يُجب</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block" />مراجعة</span>
+                </div>
+              </div>
               <div className="grid grid-cols-6 sm:grid-cols-8 gap-2 max-h-48 overflow-y-auto p-1">
                 {solvableQuestions.map((q, qIndex) => {
                   const answered = isQuestionAnswered(q);
                   const isFlagged = flaggedQuestions[q.id];
-                  
+
                   let colorClasses = '';
                   if (isFlagged) {
-                    colorClasses = 'bg-amber-400 text-slate-950 border-amber-500 font-black shadow-sm';
+                    colorClasses = 'bg-amber-400 text-slate-950 border-amber-500 hover:bg-amber-500 font-black shadow-sm';
                   } else if (answered) {
-                    colorClasses = 'bg-emerald-600 text-white border-emerald-700 font-black shadow-sm';
+                    colorClasses = 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 font-black shadow-sm';
                   } else {
-                    colorClasses = 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-emerald-500';
+                    colorClasses = 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700 font-black shadow-sm';
                   }
 
                   return (
                     <button
                       key={q.id}
                       type="button"
-                      onClick={() => {
-                        setShowPreSubmitModal(false);
-                        setActiveQuestionIndex(qIndex);
-                        if (viewMode === 'full_list') {
-                          const el = document.getElementById(`question_card_${q.id}`);
-                          if (el) {
-                            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                          }
-                        }
-                      }}
-                      className={`relative p-2.5 rounded-xl text-xs font-black flex flex-col items-center justify-center gap-1 border transition-all ${colorClasses}`}
+                      onClick={() => jumpToQuestion(qIndex)}
+                      className={`relative p-2.5 rounded-xl text-xs font-black flex flex-col items-center justify-center gap-1 border transition-all cursor-pointer ${colorClasses}`}
+                      title={`الانتقال للسؤال #${qIndex + 1} (${isFlagged ? 'للمراجعة' : answered ? 'تمت الإجابة' : 'لم يُجب بعد'})`}
                     >
                       <span>#{qIndex + 1}</span>
                       {isFlagged && (
@@ -1031,23 +1095,43 @@ export default function StudentQuizSolver({
 
             {/* Modal Actions */}
             <div className="flex flex-col sm:flex-row items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+              {unansweredCount > 0 && unansweredList[0] ? (
+                <button
+                  type="button"
+                  onClick={() => jumpToQuestion(unansweredList[0].idx)}
+                  className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-lg shadow-rose-600/25 transition-transform active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>الانتقال السريع لأول سؤال لم يُحل (#{unansweredList[0].idx + 1})</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowPreSubmitModal(false)}
+                  className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition-colors"
+                >
+                  العودة للمراجعة
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setShowPreSubmitModal(false)}
-                className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition-colors"
-              >
-                العودة للمراجعة والإكمال
-              </button>
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={isSubmitting}
-                className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-xs shadow-lg shadow-emerald-600/30 transition-transform active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                onClick={() => handleSubmit(false)}
+                disabled={isSubmitting || unansweredCount > 0}
+                className={`w-full sm:flex-1 py-3 px-4 rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-2 ${
+                  unansweredCount > 0
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-not-allowed border border-slate-300 dark:border-slate-700'
+                    : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white shadow-lg shadow-emerald-600/30 active:scale-95 cursor-pointer disabled:opacity-50'
+                }`}
               >
                 {isSubmitting ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
                     <span>جارٍ التصحيح وتوثيق النتيجة...</span>
+                  </>
+                ) : unansweredCount > 0 ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    <span>أكمل ({unansweredCount}) سؤال متبقٍ للتسليم</span>
                   </>
                 ) : (
                   <>
@@ -1058,6 +1142,205 @@ export default function StudentQuizSolver({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Collapsible RTL Question Navigator Sidebar Drawer (works inside Fullscreen as well) */}
+      {isSidebarOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm animate-in fade-in duration-200"
+          dir="rtl"
+          onClick={() => setIsSidebarOpen(false)}
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-y-0 right-0 z-50 w-[90vw] max-w-sm bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-in slide-in-from-right duration-200"
+          >
+            {/* Sidebar Header */}
+            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center border border-indigo-500/20">
+                  <LayoutGrid className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    القائمة الجانبية للأسئلة
+                  </h3>
+                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    انتقل فوراً لأي سؤال أو راجع حالته
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSidebarOpen(false)}
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 transition-colors"
+                title="إغلاق القائمة الجانبية"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Color Status Summary Cards */}
+            <div className="p-4 grid grid-cols-3 gap-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
+              <div className="p-2.5 rounded-2xl bg-emerald-600 text-white text-center shadow-sm">
+                <span className="text-[10px] font-bold opacity-90 block">تمت الإجابة</span>
+                <span className="text-lg font-black">{answeredCount}</span>
+              </div>
+              <div className="p-2.5 rounded-2xl bg-rose-600 text-white text-center shadow-sm">
+                <span className="text-[10px] font-bold opacity-90 block">لم يُجب بعد</span>
+                <span className="text-lg font-black">{unansweredCount}</span>
+              </div>
+              <div className="p-2.5 rounded-2xl bg-amber-400 text-slate-950 text-center shadow-sm">
+                <span className="text-[10px] font-black opacity-90 block">للمراجعة</span>
+                <span className="text-lg font-black">{flaggedCount}</span>
+              </div>
+            </div>
+
+            {/* Fast Jump CTA to First Unanswered Question */}
+            {unansweredList.length > 0 && !isSubmitted && (
+              <div className="px-4 pt-3">
+                <button
+                  type="button"
+                  onClick={() => jumpToQuestion(unansweredList[0].idx)}
+                  className="w-full py-2.5 px-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md shadow-rose-600/20 flex items-center justify-center gap-2 transition-transform active:scale-95 cursor-pointer"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>الانتقال السريع لأول سؤال لم يُجب (#{unansweredList[0].idx + 1})</span>
+                </button>
+              </div>
+            )}
+
+            {/* Sidebar Filter Tabs */}
+            <div className="px-4 pt-3 pb-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSidebarFilter('all')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-black transition-all ${
+                  sidebarFilter === 'all'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                الكل ({solvableQuestions.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarFilter('unanswered')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-black transition-all ${
+                  sidebarFilter === 'unanswered'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                لم يُجب ({unansweredCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarFilter('answered')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-black transition-all ${
+                  sidebarFilter === 'answered'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                مُجاب ({answeredCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarFilter('flagged')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-black transition-all ${
+                  sidebarFilter === 'flagged'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                مراجعة ({flaggedCount})
+              </button>
+            </div>
+
+            {/* Color-Coded Questions Grid */}
+            <div className="flex-1 overflow-y-auto p-4">
+              <div className="grid grid-cols-4 gap-2.5">
+                {solvableQuestions
+                  .map((q, qIdx) => ({ q, qIdx }))
+                  .filter(({ q }) => {
+                    const answered = isQuestionAnswered(q);
+                    const isFlagged = Boolean(flaggedQuestions[q.id]);
+                    if (sidebarFilter === 'unanswered') return !answered;
+                    if (sidebarFilter === 'answered') return answered;
+                    if (sidebarFilter === 'flagged') return isFlagged;
+                    return true;
+                  })
+                  .map(({ q, qIdx }) => {
+                    const isFlagged = Boolean(flaggedQuestions[q.id]);
+                    const isAnswered = isQuestionAnswered(q);
+                    const isCurrent = viewMode === 'step_by_step' && activeQuestionIndex === qIdx;
+
+                    let cardCls = '';
+                    if (isFlagged) {
+                      cardCls = 'bg-amber-400 text-slate-950 border-amber-500 hover:bg-amber-500';
+                    } else if (isAnswered) {
+                      cardCls = 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700';
+                    } else {
+                      cardCls = 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700';
+                    }
+
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => jumpToQuestion(qIdx)}
+                        className={`relative p-2.5 rounded-2xl border font-black text-xs flex flex-col items-center justify-center gap-1 transition-all shadow-sm cursor-pointer ${cardCls} ${
+                          isCurrent ? 'ring-2 ring-indigo-500 ring-offset-2 dark:ring-offset-slate-900 scale-105' : ''
+                        }`}
+                        title={`السؤال #${qIdx + 1} - ${isFlagged ? 'للمراجعة (أصفر)' : isAnswered ? 'تمت الإجابة (أخضر)' : 'لم يُجب بعد (أحمر)'}`}
+                      >
+                        <span className="font-mono text-sm">#{qIdx + 1}</span>
+                        <span className="text-[9px] font-bold opacity-90 flex items-center gap-0.5">
+                          {isFlagged ? (
+                            <>
+                              <Flag className="w-2.5 h-2.5 fill-current" />
+                              <span>مراجعة</span>
+                            </>
+                          ) : isAnswered ? (
+                            <span>مُجاب</span>
+                          ) : (
+                            <span>لم يُحل</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+              {solvableQuestions.filter((q) => {
+                const answered = isQuestionAnswered(q);
+                const isFlagged = Boolean(flaggedQuestions[q.id]);
+                if (sidebarFilter === 'unanswered') return !answered;
+                if (sidebarFilter === 'answered') return answered;
+                if (sidebarFilter === 'flagged') return isFlagged;
+                return true;
+              }).length === 0 && (
+                <div className="text-center py-10 text-xs font-bold text-slate-400">
+                  لا توجد أسئلة مطابقة لهذا الفلتر حالياً.
+                </div>
+              )}
+            </div>
+
+            {/* Sidebar Legend & Submission Reminder */}
+            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-600 inline-block" />تمت الإجابة</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-rose-600 inline-block" />لم يُجب</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-400 inline-block" />للمراجعة</span>
+              </div>
+              {!isSubmitted && unansweredCount > 0 && (
+                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 text-center">
+                  يجب حل جميع الأسئلة الحمراء أولاً قبل التمكن من التسليم (إلا عند انتهاء الوقت).
+                </p>
+              )}
+            </div>
+          </aside>
         </div>
       )}
 
@@ -1392,6 +1675,30 @@ export default function StudentQuizSolver({
                 </button>
               </div>
             </div>
+
+            {/* Question Navigator Sidebar Drawer Toggle Button */}
+            {(!isSubmitted || (results?.passed && resultActiveTab === 'answers_review')) && (
+              <button
+                type="button"
+                onClick={() => setIsSidebarOpen(true)}
+                className={`px-3 py-2 rounded-2xl border font-black text-xs flex items-center gap-2 transition-all cursor-pointer ${
+                  unansweredCount > 0 && !isSubmitted
+                    ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800 hover:bg-rose-100'
+                    : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                }`}
+                title="فتح القائمة الجانبية للأسئلة"
+              >
+                <LayoutGrid className="w-4 h-4" />
+                <span>القائمة الجانبية</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-lg text-[10px] font-black text-white ${
+                    unansweredCount > 0 && !isSubmitted ? 'bg-rose-600' : 'bg-emerald-600'
+                  }`}
+                >
+                  {unansweredCount > 0 && !isSubmitted ? `${unansweredCount} متبقي` : 'مكتمل ✓'}
+                </span>
+              </button>
+            )}
 
             {/* Theme Toggle Button */}
             <button
@@ -1769,16 +2076,16 @@ export default function StudentQuizSolver({
             </span>
             <div className="flex items-center gap-2 text-[11px] font-bold text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
-                <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span>
+                <span className="w-3 h-3 rounded-full bg-emerald-600 inline-block"></span>
                 <span>تم الحل (أخضر)</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-3 h-3 rounded-full bg-rose-600 inline-block"></span>
+                <span>لم يُحل بعد (أحمر)</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-3 h-3 rounded-full bg-amber-400 inline-block"></span>
                 <span>علامة مراجعة (أصفر)</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-3 h-3 rounded-full bg-white border border-slate-300 dark:border-slate-600 inline-block"></span>
-                <span>لم يُحل بعد (أبيض)</span>
               </span>
             </div>
           </div>
@@ -1817,32 +2124,25 @@ export default function StudentQuizSolver({
             const isAnswered = isQuestionAnswered(q);
             const isCurrent = viewMode === 'step_by_step' && activeQuestionIndex === qIdx;
 
-            // Color coding according to user directive:
+            // Color coding:
             // 1. Flagged for review -> Yellow (أصفر)
             // 2. Answered without flag -> Green (أخضر)
-            // 3. Not answered yet -> White (أبيض)
+            // 3. Not answered yet -> Red (أحمر)
             let colorClasses = '';
             if (isFlagged) {
-              colorClasses = 'bg-amber-400 text-slate-950 border-amber-500 font-black shadow-sm';
+              colorClasses = 'bg-amber-400 text-slate-950 border-amber-500 hover:bg-amber-500 font-black shadow-sm';
             } else if (isAnswered) {
-              colorClasses = 'bg-emerald-600 text-white border-emerald-700 font-black shadow-sm';
+              colorClasses = 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 font-black shadow-sm';
             } else {
-              colorClasses = 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-emerald-500';
+              colorClasses = 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700 font-black shadow-sm';
             }
 
             return (
               <button
                 key={q.id}
                 type="button"
-                onClick={() => {
-                  if (viewMode === 'step_by_step') {
-                    setActiveQuestionIndex(qIdx);
-                  } else {
-                    const el = document.getElementById(`question_card_${q.id}`);
-                    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  }
-                }}
-                className={`relative py-2 px-1 rounded-xl text-xs transition-all flex flex-col items-center justify-center gap-0.5 border ${colorClasses} ${
+                onClick={() => jumpToQuestion(qIdx)}
+                className={`relative py-2 px-1 rounded-xl text-xs transition-all flex flex-col items-center justify-center gap-0.5 border cursor-pointer ${colorClasses} ${
                   isCurrent ? 'ring-2 ring-indigo-500 ring-offset-2 dark:ring-offset-slate-900 scale-105 z-10' : ''
                 }`}
                 title={`السؤال #${qIdx + 1} - ${isFlagged ? 'معلم للمراجعة' : isAnswered ? 'تمت الإجابة' : 'لم يتم الحل'}`}
@@ -2364,10 +2664,16 @@ export default function StudentQuizSolver({
             <span className="text-xs font-black text-slate-800 dark:text-slate-200">
               تمت الإجابة على ({answeredCount} من {solvableQuestions.length}) سؤال
             </span>
-            {unansweredCount > 0 ? (
-              <span className="text-[11px] font-black text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 px-2.5 py-0.5 rounded-lg border border-rose-200 dark:border-rose-900">
-                متبقي {unansweredCount} أسئلة
-              </span>
+            {unansweredCount > 0 && unansweredList[0] ? (
+              <button
+                type="button"
+                onClick={() => jumpToQuestion(unansweredList[0].idx)}
+                className="text-[11px] font-black text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 px-3 py-1 rounded-xl border border-rose-300 dark:border-rose-800 flex items-center gap-1.5 transition-all cursor-pointer"
+                title="اضغط للانتقال السريع لأول سؤال لم يُحل بعد"
+              >
+                <Zap className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                <span>متبقي {unansweredCount} أسئلة (اضغط للانتقال السريع)</span>
+              </button>
             ) : (
               <span className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-900">
                 ✓ اكتملت جميع الإجابات
