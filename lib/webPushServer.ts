@@ -1,7 +1,5 @@
 import 'server-only';
 
-import webpush from 'web-push';
-import { createHash } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import {
   AssistantPermissionsConfig,
@@ -13,6 +11,8 @@ import {
 const VAPID_ENTITY = 'web_push_vapid_config';
 const SUBSCRIPTION_ENTITY = 'web_push_subscription';
 const TEACHER_ID = 'a0000000-0000-4000-8000-000000000001';
+
+const textEncoder = new TextEncoder();
 
 export interface WebPushPayload {
   title: string;
@@ -36,6 +36,233 @@ const globalForPush = globalThis as unknown as {
   __mrRadwanVapidKeys?: StoredVapidKeys;
   __mrRadwanVapidPromise?: Promise<StoredVapidKeys>;
 };
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(input: string): Uint8Array {
+  const clean = input.trim().replace(/-/g, '+').replace(/_/g, '/');
+  const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+  const binary = atob(clean + pad);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function padTo32Bytes(bytes: Uint8Array): Uint8Array {
+  if (bytes.length === 32) return bytes;
+  if (bytes.length > 32) return bytes.slice(bytes.length - 32);
+  const out = new Uint8Array(32);
+  out.set(bytes, 32 - bytes.length);
+  return out;
+}
+
+function concatBytes(...arrays: Uint8Array[]): Uint8Array {
+  const total = arrays.reduce((sum, arr) => sum + arr.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const arr of arrays) {
+    out.set(arr, offset);
+    offset += arr.length;
+  }
+  return out;
+}
+
+async function hmacSha256(keyBytes: Uint8Array, dataBytes: Uint8Array): Promise<Uint8Array> {
+  const cryptoKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    keyBytes.buffer.slice(keyBytes.byteOffset, keyBytes.byteOffset + keyBytes.byteLength) as ArrayBuffer,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await globalThis.crypto.subtle.sign(
+    'HMAC',
+    cryptoKey,
+    dataBytes.buffer.slice(dataBytes.byteOffset, dataBytes.byteOffset + dataBytes.byteLength) as ArrayBuffer
+  );
+  return new Uint8Array(sig);
+}
+
+async function generateVapidKeyPair(): Promise<{ publicKey: string; privateKey: string }> {
+  const keyPair = await globalThis.crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const jwk = await globalThis.crypto.subtle.exportKey('jwk', keyPair.privateKey);
+  if (!jwk.x || !jwk.y || !jwk.d) {
+    throw new Error('Failed to export generated VAPID ECDSA P-256 JWK');
+  }
+  const x = padTo32Bytes(fromBase64Url(jwk.x));
+  const y = padTo32Bytes(fromBase64Url(jwk.y));
+  const rawPublic = concatBytes(new Uint8Array([0x04]), x, y);
+  return {
+    publicKey: toBase64Url(rawPublic),
+    privateKey: jwk.d,
+  };
+}
+
+async function createVapidAuthorizationHeader(endpoint: string, keys: StoredVapidKeys): Promise<string> {
+  const parsedUrl = new URL(endpoint);
+  const audience = parsedUrl.origin;
+  const exp = Math.floor(Date.now() / 1000) + 12 * 60 * 60;
+  const sub =
+    keys.subject.startsWith('mailto:') || keys.subject.startsWith('https://')
+      ? keys.subject
+      : `mailto:${keys.subject}`;
+
+  const pubRaw = fromBase64Url(keys.publicKey);
+  if (pubRaw.length !== 65 || pubRaw[0] !== 0x04) {
+    throw new Error('Invalid VAPID public key format');
+  }
+
+  const x = toBase64Url(pubRaw.slice(1, 33));
+  const y = toBase64Url(pubRaw.slice(33, 65));
+
+  const signingKey = await globalThis.crypto.subtle.importKey(
+    'jwk',
+    {
+      kty: 'EC',
+      crv: 'P-256',
+      x,
+      y,
+      d: keys.privateKey,
+      ext: true,
+    },
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+
+  const headerB64 = toBase64Url(textEncoder.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const payloadB64 = toBase64Url(
+    textEncoder.encode(JSON.stringify({ aud: audience, exp, sub }))
+  );
+  const unsignedToken = `${headerB64}.${payloadB64}`;
+  const unsignedBytes = textEncoder.encode(unsignedToken);
+
+  const signature = new Uint8Array(
+    await globalThis.crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      signingKey,
+      unsignedBytes.buffer.slice(unsignedBytes.byteOffset, unsignedBytes.byteOffset + unsignedBytes.byteLength) as ArrayBuffer
+    )
+  );
+
+  const jwt = `${unsignedToken}.${toBase64Url(signature)}`;
+  return `vapid t=${jwt}, k=${keys.publicKey}`;
+}
+
+async function encryptWebPushPayload(
+  plaintext: string,
+  p256dh: string,
+  auth: string
+): Promise<Uint8Array> {
+  const uaPublicBytes = fromBase64Url(p256dh);
+  const authSecretBytes = fromBase64Url(auth);
+
+  if (uaPublicBytes.length !== 65 || uaPublicBytes[0] !== 0x04) {
+    throw new Error('Invalid subscription p256dh public key');
+  }
+  if (authSecretBytes.length < 16) {
+    throw new Error('Invalid subscription auth secret');
+  }
+
+  const asKeyPair = await globalThis.crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const asPublicRaw = new Uint8Array(
+    await globalThis.crypto.subtle.exportKey('raw', asKeyPair.publicKey)
+  );
+
+  const uaPublicKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    uaPublicBytes.buffer.slice(uaPublicBytes.byteOffset, uaPublicBytes.byteOffset + uaPublicBytes.byteLength) as ArrayBuffer,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+
+  const sharedSecret = new Uint8Array(
+    await globalThis.crypto.subtle.deriveBits(
+      { name: 'ECDH', public: uaPublicKey },
+      asKeyPair.privateKey,
+      256
+    )
+  );
+
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+
+  // RFC 8291 key derivation (aes128gcm)
+  const prkKey = await hmacSha256(authSecretBytes, sharedSecret);
+  const keyInfo = concatBytes(
+    textEncoder.encode('WebPush: info\0'),
+    uaPublicBytes,
+    asPublicRaw
+  );
+  const ikm = await hmacSha256(prkKey, concatBytes(keyInfo, new Uint8Array([0x01])));
+
+  const prk = await hmacSha256(salt, ikm);
+  const cek = (
+    await hmacSha256(
+      prk,
+      concatBytes(textEncoder.encode('Content-Encoding: aes128gcm\0'), new Uint8Array([0x01]))
+    )
+  ).slice(0, 16);
+
+  const nonce = (
+    await hmacSha256(
+      prk,
+      concatBytes(textEncoder.encode('Content-Encoding: nonce\0'), new Uint8Array([0x01]))
+    )
+  ).slice(0, 12);
+
+  const aesKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    cek.buffer.slice(cek.byteOffset, cek.byteOffset + cek.byteLength) as ArrayBuffer,
+    'AES-GCM',
+    false,
+    ['encrypt']
+  );
+
+  const paddedPlaintext = concatBytes(textEncoder.encode(plaintext), new Uint8Array([0x02]));
+  const ciphertext = new Uint8Array(
+    await globalThis.crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: nonce.buffer.slice(nonce.byteOffset, nonce.byteOffset + nonce.byteLength) as ArrayBuffer,
+      },
+      aesKey,
+      paddedPlaintext.buffer.slice(
+        paddedPlaintext.byteOffset,
+        paddedPlaintext.byteOffset + paddedPlaintext.byteLength
+      ) as ArrayBuffer
+    )
+  );
+
+  const recordSize = new Uint8Array(4);
+  new DataView(recordSize.buffer).setUint32(0, 4096, false);
+
+  return concatBytes(
+    salt,
+    recordSize,
+    new Uint8Array([asPublicRaw.length]),
+    asPublicRaw,
+    ciphertext
+  );
+}
 
 function isValidVapidPair(pub?: string | null, priv?: string | null): boolean {
   return Boolean(
@@ -88,7 +315,7 @@ export async function getOrCreateVapidKeys(): Promise<StoredVapidKeys> {
         return keys;
       }
 
-      const generated = webpush.generateVAPIDKeys();
+      const generated = await generateVapidKeyPair();
       const newKeys: StoredVapidKeys = {
         publicKey: generated.publicKey,
         privateKey: generated.privateKey,
@@ -97,7 +324,7 @@ export async function getOrCreateVapidKeys(): Promise<StoredVapidKeys> {
 
       await supabaseAdmin.from('audit_logs').insert([
         {
-          id: crypto.randomUUID(),
+          id: globalThis.crypto.randomUUID(),
           actor_id: null,
           actor_name: 'Web Push Engine',
           actor_role: 'teacher',
@@ -113,7 +340,7 @@ export async function getOrCreateVapidKeys(): Promise<StoredVapidKeys> {
       return newKeys;
     } catch (err) {
       console.warn('VAPID persistent storage fallback warning:', err);
-      const generated = webpush.generateVAPIDKeys();
+      const generated = await generateVapidKeyPair();
       const ephemeralKeys: StoredVapidKeys = {
         publicKey: generated.publicKey,
         privateKey: generated.privateKey,
@@ -134,8 +361,16 @@ export async function getPublicVapidKey(): Promise<string> {
   return keys.publicKey;
 }
 
-function endpointHash(endpoint: string): string {
-  return createHash('sha256').update(endpoint).digest('hex').slice(0, 32);
+async function endpointHash(endpoint: string): Promise<string> {
+  const encoded = textEncoder.encode(endpoint);
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
 }
 
 export function isValidPushSubscription(sub: any): sub is {
@@ -172,7 +407,7 @@ export async function saveUserPushSubscription(params: {
     return false;
   }
 
-  const epHash = endpointHash(params.subscription.endpoint);
+  const epHash = await endpointHash(params.subscription.endpoint);
   const nowIso = new Date().toISOString();
 
   try {
@@ -197,7 +432,7 @@ export async function saveUserPushSubscription(params: {
 
     const { error } = await supabaseAdmin.from('audit_logs').insert([
       {
-        id: crypto.randomUUID(),
+        id: globalThis.crypto.randomUUID(),
         actor_id: null,
         actor_name: params.role,
         actor_role: params.role,
@@ -278,7 +513,6 @@ async function deliverToSubscriptionRows(
   if (!rows || rows.length === 0) return { sent: 0, removed: 0 };
 
   const keys = await getOrCreateVapidKeys();
-  webpush.setVapidDetails(keys.subject, keys.publicKey, keys.privateKey);
 
   const notificationBody = JSON.stringify({
     title: payload.title || 'منصة مستر محمد رضوان 🌟',
@@ -309,24 +543,44 @@ async function deliverToSubscriptionRows(
 
   await Promise.allSettled(
     uniqueRows.map(async (row) => {
-      const sub = {
-        endpoint: row.details.endpoint,
-        expirationTime: row.details.expirationTime ?? null,
-        keys: row.details.keys,
-      };
+      const endpoint = row.details?.endpoint;
+      const p256dh = row.details?.keys?.p256dh;
+      const auth = row.details?.keys?.auth;
+      if (!endpoint || !p256dh || !auth) {
+        staleIds.push(row.id);
+        return;
+      }
+
       try {
-        await webpush.sendNotification(sub, notificationBody, {
-          TTL: 60 * 60 * 24, // 24 hours so offline phones receive it as soon as they reconnect
-          urgency: 'high',
+        const [authHeader, encryptedBody] = await Promise.all([
+          createVapidAuthorizationHeader(endpoint, keys),
+          encryptWebPushPayload(notificationBody, p256dh, auth),
+        ]);
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/octet-stream',
+            'Content-Encoding': 'aes128gcm',
+            TTL: '86400',
+            Urgency: 'high',
+          },
+          body: encryptedBody.buffer.slice(
+            encryptedBody.byteOffset,
+            encryptedBody.byteOffset + encryptedBody.byteLength
+          ) as ArrayBuffer,
         });
-        sent += 1;
-      } catch (err: any) {
-        const statusCode = err?.statusCode;
-        if (statusCode === 404 || statusCode === 410) {
+
+        if (response.ok) {
+          sent += 1;
+        } else if (response.status === 404 || response.status === 410) {
           staleIds.push(row.id);
         } else {
-          console.warn('webpush delivery non-fatal warning:', statusCode || err?.message);
+          console.warn('webpush delivery non-fatal warning:', response.status);
         }
+      } catch (err: any) {
+        console.warn('webpush delivery non-fatal warning:', err?.message || err);
       }
     })
   );
