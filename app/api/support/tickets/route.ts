@@ -1,16 +1,83 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { getServerSession, requireStaffSession } from '@/lib/serverAuth';
+import { getServerSession, requireStaffSession, VerifiedServerSession } from '@/lib/serverAuth';
+import { canAccessCourse } from '@/lib/assistantPermissions';
+import {
+  buildTicketCourseContext,
+  formatStudentEducationSummary,
+  parseSupportAttachments,
+  serializeSupportAttachments,
+} from '@/lib/supportAttachments';
+import { sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-function formatTicket(ticket: any) {
+const TEACHER_ID = 'a0000000-0000-4000-8000-000000000001';
+
+function canAssistantAccessTicket(session: VerifiedServerSession, ticket: any): boolean {
+  if (session.isTeacher) return true;
+  if (session.role !== 'assistant') return false;
+  if (ticket.assigned_to_assistant_id === session.id) return true;
+
+  const matrix = session.assistantMatrix;
+  if (ticket.ticket_type === 'technical') {
+    return Boolean(matrix?.canHandleTechnicalSupport);
+  }
+  if (ticket.ticket_type === 'academic') {
+    if (!matrix?.canHandleAcademicSupport) return false;
+    if (!ticket.course_id) return true;
+    return canAccessCourse(matrix, ticket.course_id);
+  }
+  return false;
+}
+
+async function fetchEnrolledCoursesByStudentMap(
+  studentIds: string[]
+): Promise<Map<string, Array<{ id: string; title: string }>>> {
+  const map = new Map<string, Array<{ id: string; title: string }>>();
+  const cleanIds = Array.from(new Set(studentIds.filter(Boolean)));
+  if (cleanIds.length === 0) return map;
+
+  try {
+    const { data } = await supabaseAdmin
+      .from('course_enrollments')
+      .select('student_id, course_id, courses(id, title)')
+      .in('student_id', cleanIds)
+      .eq('is_active', true);
+
+    (data || []).forEach((row: any) => {
+      const sid = row.student_id;
+      const courseObj = Array.isArray(row.courses) ? row.courses[0] : row.courses;
+      const cid = courseObj?.id || row.course_id;
+      const cTitle = courseObj?.title;
+      if (!sid || !cid || !cTitle) return;
+
+      const list = map.get(sid) || [];
+      if (!list.some((c) => c.id === cid)) {
+        list.push({ id: cid, title: cTitle });
+      }
+      map.set(sid, list);
+    });
+  } catch (err) {
+    console.warn('fetchEnrolledCoursesByStudentMap warning:', err);
+  }
+
+  return map;
+}
+
+function formatTicket(
+  ticket: any,
+  enrolledMap?: Map<string, Array<{ id: string; title: string }>>
+) {
   const student = Array.isArray(ticket?.student) ? ticket.student[0] || {} : ticket?.student || {};
   const course = Array.isArray(ticket?.course) ? ticket.course[0] || {} : ticket?.course || {};
-  const assignedAssistant = Array.isArray(ticket?.assigned_assistant) ? ticket.assigned_assistant[0] || {} : ticket?.assigned_assistant || {};
+  const assignedAssistant = Array.isArray(ticket?.assigned_assistant)
+    ? ticket.assigned_assistant[0] || {}
+    : ticket?.assigned_assistant || {};
 
   const messages = (ticket.messages || [])
+    .slice()
     .sort((a: any, b: any) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime())
     .map((m: any) => {
       let senderName = 'فريق الدعم';
@@ -21,6 +88,8 @@ function formatTicket(ticket: any) {
       } else if (m.sender_role === 'assistant') {
         senderName = assignedAssistant.full_name || 'فريق المساعدين';
       }
+
+      const attachments = parseSupportAttachments(m.attachment_url);
 
       return {
         id: m.id,
@@ -34,10 +103,25 @@ function formatTicket(ticket: any) {
         message: m.message,
         attachmentUrl: m.attachment_url,
         attachment_url: m.attachment_url,
+        attachments,
         createdAt: m.created_at,
         created_at: m.created_at,
       };
     });
+
+  const enrolledList = enrolledMap?.get(ticket.student_id) || [];
+  const context = buildTicketCourseContext({
+    courseId: ticket.course_id,
+    courseTitle: course.title || null,
+    enrolledCourses: enrolledList,
+  });
+
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const studentEducationSummary = formatStudentEducationSummary(
+    student.stage,
+    student.grade,
+    student.education_type
+  );
 
   return {
     id: ticket.id,
@@ -45,13 +129,19 @@ function formatTicket(ticket: any) {
     ticket_number: ticket.ticket_number,
     studentId: ticket.student_id,
     student_id: ticket.student_id,
-    studentName: student.full_name || 'طالب المنصة',
+    studentName: student.full_name || 'طالب مسجل بالمنصة',
     studentPhone: student.phone || '',
     studentStage: student.stage || 'high',
     studentGrade: student.grade || 3,
+    studentEducationType: student.education_type || 'general',
+    studentEducationSummary,
     courseId: ticket.course_id,
     course_id: ticket.course_id,
-    courseTitle: course.title || 'دعم عام للمنصة',
+    courseTitle: context.courseContextLabel,
+    course_title: context.courseContextLabel,
+    courseContextLabel: context.courseContextLabel,
+    enrolledCourses: context.enrolledCourses,
+    isEnrolledInAnyCourse: context.isEnrolledInAnyCourse,
     ticketType: ticket.ticket_type || 'technical',
     ticket_type: ticket.ticket_type || 'technical',
     subject: ticket.subject,
@@ -61,33 +151,41 @@ function formatTicket(ticket: any) {
     assignedToAssistantId: ticket.assigned_to_assistant_id,
     assigned_to_assistant_id: ticket.assigned_to_assistant_id,
     assignedAssistantName: assignedAssistant.full_name || null,
+    lastSenderRole: lastMessage?.senderRole || 'student',
+    messagesCount: messages.length,
+    hasAttachments: messages.some((m: any) => Array.isArray(m.attachments) && m.attachments.length > 0),
     createdAt: ticket.created_at,
     created_at: ticket.created_at,
     updatedAt: ticket.updated_at,
     updated_at: ticket.updated_at,
     student: {
       id: student.id || ticket.student_id,
-      fullName: student.full_name || 'طالب المنصة',
-      full_name: student.full_name || 'طالب المنصة',
+      fullName: student.full_name || 'طالب مسجل بالمنصة',
+      full_name: student.full_name || 'طالب مسجل بالمنصة',
       phone: student.phone || '',
       stage: student.stage,
       grade: student.grade,
       educationType: student.education_type,
+      education_type: student.education_type,
     },
-    course: ticket.course_id ? {
-      id: course.id || ticket.course_id,
-      title: course.title || 'عام',
-    } : null,
-    assigned_assistant: ticket.assigned_to_assistant_id ? {
-      id: assignedAssistant.id || ticket.assigned_to_assistant_id,
-      fullName: assignedAssistant.full_name || 'مساعد',
-      full_name: assignedAssistant.full_name || 'مساعد',
-    } : null,
+    course: ticket.course_id
+      ? {
+          id: course.id || ticket.course_id,
+          title: course.title || 'كورس دراسي',
+        }
+      : null,
+    assigned_assistant: ticket.assigned_to_assistant_id
+      ? {
+          id: assignedAssistant.id || ticket.assigned_to_assistant_id,
+          fullName: assignedAssistant.full_name || 'مساعد',
+          full_name: assignedAssistant.full_name || 'مساعد',
+        }
+      : null,
     messages,
   };
 }
 
-// GET: Fetch tickets with complete relationships (Teacher, Assistant, or Student)
+// GET: Fetch tickets with complete student/course relationships
 export async function GET(req: NextRequest) {
   try {
     const session = await getServerSession();
@@ -111,20 +209,21 @@ export async function GET(req: NextRequest) {
         assigned_assistant:profiles!support_tickets_assigned_to_assistant_id_fkey(id, full_name),
         messages:ticket_messages(*)
       `)
-      .order('created_at', { ascending: false });
+      .order('updated_at', { ascending: false });
 
     if (ticketId) {
       query = query.eq('id', ticketId);
     }
 
     if (!session.isStaff) {
-      // Students can only view their own tickets
       query = query.eq('student_id', session.id);
     } else if (studentId) {
       query = query.eq('student_id', studentId);
     }
 
-    if (courseId && courseId !== 'all') {
+    if (courseId === 'none') {
+      query = query.is('course_id', null);
+    } else if (courseId && courseId !== 'all') {
       query = query.eq('course_id', courseId);
     }
 
@@ -136,7 +235,6 @@ export async function GET(req: NextRequest) {
       query = query.eq('status', status);
     }
 
-    // Assistant role filtering enforced from verified session
     if (session.role === 'assistant') {
       query = query.or(`assigned_to_assistant_id.eq.${session.id},assigned_to_assistant_id.is.null`);
     }
@@ -148,7 +246,15 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message, tickets: [] }, { status: 500 });
     }
 
-    const tickets = (data || []).map(formatTicket);
+    const rawRows = (data || []).filter((t: any) =>
+      session.role === 'assistant' ? canAssistantAccessTicket(session, t) : true
+    );
+
+    const enrolledMap = await fetchEnrolledCoursesByStudentMap(
+      rawRows.map((t: any) => t.student_id)
+    );
+
+    const tickets = rawRows.map((t: any) => formatTicket(t, enrolledMap));
     return NextResponse.json({ success: true, tickets });
   } catch (err: any) {
     console.error('API /api/support/tickets GET fatal error:', err);
@@ -156,7 +262,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST: Create a new support ticket
+// POST: Create a new support ticket (supports optional image attachment(s) & works for any registered student)
 export async function POST(req: NextRequest) {
   try {
     const session = await getServerSession();
@@ -177,20 +283,30 @@ export async function POST(req: NextRequest) {
       subject,
       description,
       priority,
-    } = body;
+      attachmentUrl,
+      attachment_url,
+      attachments,
+    } = body || {};
 
     const rawStudentId = session.isStaff ? (studentId || student_id) : session.id;
     const rawCourseId = courseId || course_id;
-    const finalType = ticketType || ticket_type || 'technical';
+    const finalType: 'academic' | 'technical' =
+      ticketType === 'academic' || ticket_type === 'academic' ? 'academic' : 'technical';
     const cleanSubject = (subject || '').trim();
-    const cleanDesc = (description || '').trim();
+    const serializedAttachment = serializeSupportAttachments(
+      attachments || attachmentUrl || attachment_url
+    );
+    const cleanDesc =
+      (description || '').trim() || (serializedAttachment ? '📎 صورة مرفقة توضح الاستفسار' : '');
 
-    if (!cleanSubject || !cleanDesc) {
-      return NextResponse.json({ success: false, error: 'عنوان ووصف التذكرة مطلوبان' }, { status: 400 });
+    if (!cleanSubject || (!cleanDesc && !serializedAttachment)) {
+      return NextResponse.json(
+        { success: false, error: 'عنوان التذكرة وتفاصيلها (أو صورة مرفقة) مطلوبان' },
+        { status: 400 }
+      );
     }
 
-    // 1. Resolve / Ensure student exists in profiles table
-    let resolvedStudentId = rawStudentId;
+    let resolvedStudentId = rawStudentId || session.id;
     if (resolvedStudentId) {
       const { data: pCheck } = await supabaseAdmin
         .from('profiles')
@@ -198,51 +314,19 @@ export async function POST(req: NextRequest) {
         .eq('id', resolvedStudentId)
         .maybeSingle();
 
-      if (!pCheck) {
-        // Look up by phone if available
-        if (studentPhone) {
-          const { data: byPhone } = await supabaseAdmin
-            .from('profiles')
-            .select('id')
-            .eq('phone', studentPhone.trim())
-            .maybeSingle();
-          if (byPhone) {
-            resolvedStudentId = byPhone.id;
-          }
-        }
-      }
-
-      // If still not in profiles, upsert minimal profile for this student
-      if (!pCheck && resolvedStudentId) {
-        try {
-          await supabaseAdmin.from('profiles').upsert([{
-            id: resolvedStudentId,
-            role: 'student',
-            full_name: studentName || 'طالب المنصة',
-            phone: studentPhone || '01000000000',
-            password_hash: '00000000',
-            status: 'active',
-          }]);
-        } catch (profErr) {
-          console.warn('Could not upsert profile for student:', profErr);
-        }
+      if (!pCheck && studentPhone) {
+        const { data: byPhone } = await supabaseAdmin
+          .from('profiles')
+          .select('id')
+          .eq('phone', String(studentPhone).trim())
+          .maybeSingle();
+        if (byPhone) resolvedStudentId = byPhone.id;
       }
     }
 
-    // If still no valid student id, find any real student or fallback
-    if (!resolvedStudentId) {
-      const { data: sampleStudent } = await supabaseAdmin
-        .from('profiles')
-        .select('id')
-        .eq('role', 'student')
-        .limit(1)
-        .maybeSingle();
-      resolvedStudentId = sampleStudent?.id || '4931c2b4-c324-4bd1-9500-e29ef6830a9c';
-    }
-
-    // 2. Validate course_id
+    // Validate course_id if supplied
     let validCourseId: string | null = null;
-    if (rawCourseId && rawCourseId !== 'all') {
+    if (rawCourseId && rawCourseId !== 'all' && rawCourseId !== 'none') {
       const { data: cCheck } = await supabaseAdmin
         .from('courses')
         .select('id')
@@ -253,24 +337,28 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Create Ticket in support_tickets table
     const newTicketId = crypto.randomUUID();
     const ticketNumber = Math.floor(1000 + Math.random() * 9000);
+    const nowIso = new Date().toISOString();
 
     const { data: insertedTicket, error: ticketError } = await supabaseAdmin
       .from('support_tickets')
-      .insert([{
-        id: newTicketId,
-        ticket_number: ticketNumber,
-        student_id: resolvedStudentId,
-        course_id: validCourseId,
-        ticket_type: finalType,
-        subject: cleanSubject,
-        description: cleanDesc,
-        status: 'open',
-        priority: priority || 'normal',
-        assigned_to_assistant_id: null,
-      }])
+      .insert([
+        {
+          id: newTicketId,
+          ticket_number: ticketNumber,
+          student_id: resolvedStudentId,
+          course_id: validCourseId,
+          ticket_type: finalType,
+          subject: cleanSubject,
+          description: cleanDesc,
+          status: 'open',
+          priority: priority || 'normal',
+          assigned_to_assistant_id: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+      ])
       .select(`
         *,
         student:profiles!support_tickets_student_id_fkey(id, full_name, phone, stage, grade, education_type),
@@ -284,30 +372,73 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: ticketError.message }, { status: 500 });
     }
 
-    // 4. Create Initial message in ticket_messages table
     const initialMsgId = crypto.randomUUID();
-    await supabaseAdmin.from('ticket_messages').insert([{
-      id: initialMsgId,
-      ticket_id: newTicketId,
-      sender_id: resolvedStudentId,
-      sender_role: 'student',
-      message: cleanDesc,
-      attachment_url: null,
-    }]);
-
-    // Format response
-    const formatted = formatTicket({
-      ...insertedTicket,
-      messages: [{
+    const { error: msgErr } = await supabaseAdmin.from('ticket_messages').insert([
+      {
         id: initialMsgId,
         ticket_id: newTicketId,
         sender_id: resolvedStudentId,
         sender_role: 'student',
         message: cleanDesc,
-        attachment_url: null,
-        created_at: new Date().toISOString(),
-      }],
-    });
+        attachment_url: serializedAttachment,
+        created_at: nowIso,
+      },
+    ]);
+
+    if (msgErr) {
+      console.error('API /api/support/tickets POST initial message error:', msgErr);
+    }
+
+    const enrolledMap = await fetchEnrolledCoursesByStudentMap([resolvedStudentId]);
+
+    const formatted = formatTicket(
+      {
+        ...insertedTicket,
+        messages: [
+          {
+            id: initialMsgId,
+            ticket_id: newTicketId,
+            sender_id: resolvedStudentId,
+            sender_role: 'student',
+            message: cleanDesc,
+            attachment_url: serializedAttachment,
+            created_at: nowIso,
+          },
+        ],
+      },
+      enrolledMap
+    );
+
+    // Real Background Web Push to Teacher & Authorized Assistants
+    const typeLabel = finalType === 'academic' ? 'أكاديمي 📚' : 'فني 🛠️';
+    const studentLabel = formatted.studentName || studentName || 'طالب';
+    const courseLabel = formatted.courseContextLabel;
+    const pushTitle = `تذكرة دعم ${typeLabel} جديدة (#${ticketNumber})`;
+    const pushBody = `${studentLabel} (${courseLabel}): ${cleanSubject}`;
+
+    Promise.allSettled([
+      sendPushToUsers([TEACHER_ID], {
+        title: pushTitle,
+        body: pushBody,
+        url: `/teacher/support?ticketId=${newTicketId}`,
+        tag: `support_ticket_${newTicketId}`,
+        requireInteraction: priority === 'urgent' || priority === 'high',
+      }),
+      sendPushToStaff(
+        {
+          title: pushTitle,
+          body: pushBody,
+          url: `/assistant/support?ticketId=${newTicketId}`,
+          tag: `support_ticket_${newTicketId}`,
+          requireInteraction: priority === 'urgent' || priority === 'high',
+        },
+        {
+          includeTeacher: false,
+          requiredSupportType: finalType,
+          courseId: validCourseId,
+        }
+      ),
+    ]).catch(() => {});
 
     return NextResponse.json({ success: true, ticket: formatted });
   } catch (err: any) {
@@ -331,43 +462,51 @@ export async function PATCH(req: NextRequest) {
       assignedToAssistantId,
       assigned_to_assistant_id,
       priority,
-    } = body;
+    } = body || {};
 
     const targetId = ticketId || id;
     if (!targetId) {
       return NextResponse.json({ success: false, error: 'معرف التذكرة مطلوب' }, { status: 400 });
     }
 
+    const { data: existingTicket } = await supabaseAdmin
+      .from('support_tickets')
+      .select('id, ticket_type, course_id, assigned_to_assistant_id, student_id, ticket_number, subject')
+      .eq('id', targetId)
+      .maybeSingle();
+
+    if (!existingTicket) {
+      return NextResponse.json({ success: false, error: 'التذكرة غير موجودة' }, { status: 404 });
+    }
+
+    if (!staff.isTeacher && !canAssistantAccessTicket(staff, existingTicket)) {
+      return NextResponse.json({ success: false, error: 'غير مصرح لك بتعديل هذه التذكرة' }, { status: 403 });
+    }
+
     const updates: Record<string, any> = {
       updated_at: new Date().toISOString(),
     };
 
-    if (status) {
-      updates.status = status;
-    }
-
-    if (priority) {
-      updates.priority = priority;
-    }
+    if (status) updates.status = status;
+    if (priority) updates.priority = priority;
 
     const asstId = assignedToAssistantId !== undefined ? assignedToAssistantId : assigned_to_assistant_id;
+    let resolvedAssignedAssistantId: string | null = null;
     if (asstId !== undefined) {
+      if (!staff.isTeacher) {
+        return NextResponse.json({ success: false, error: 'تعيين المساعدين متاح للمعلم فقط' }, { status: 403 });
+      }
       if (asstId === null || asstId === '') {
         updates.assigned_to_assistant_id = null;
       } else {
-        // Validate assistant in profiles
         const { data: asstProfile } = await supabaseAdmin
           .from('profiles')
           .select('id')
           .eq('id', asstId)
           .maybeSingle();
 
-        if (asstProfile) {
-          updates.assigned_to_assistant_id = asstProfile.id;
-        } else {
-          // If default assistant asst-1, map to standard assistant UUID
-          updates.assigned_to_assistant_id = 'a1000000-0000-4000-8000-000000000001';
-        }
+        resolvedAssignedAssistantId = asstProfile ? asstProfile.id : asstId;
+        updates.assigned_to_assistant_id = resolvedAssignedAssistantId;
       }
     }
 
@@ -389,7 +528,35 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ success: true, ticket: formatTicket(updated) });
+    const enrolledMap = await fetchEnrolledCoursesByStudentMap([updated.student_id]);
+    const formatted = formatTicket(updated, enrolledMap);
+
+    // Notify assigned assistant or student when resolved
+    if (resolvedAssignedAssistantId) {
+      sendPushToStaff(
+        {
+          title: `تم تكليفك بتذكرة دعم #${updated.ticket_number} 📋`,
+          body: `${formatted.studentName}: ${updated.subject}`,
+          url: `/assistant/support?ticketId=${updated.id}`,
+          tag: `support_assign_${updated.id}_${resolvedAssignedAssistantId}`,
+        },
+        {
+          includeTeacher: false,
+          specificAssistantId: resolvedAssignedAssistantId,
+        }
+      ).catch(() => {});
+    }
+
+    if (status === 'resolved' && updated.student_id) {
+      sendPushToUsers([updated.student_id], {
+        title: `تم حل تذكرة الدعم #${updated.ticket_number} ✅`,
+        body: `أصبح وضع تذكرتك "${updated.subject}" الآن: تم الحل.`,
+        url: `/student/support?ticketId=${updated.id}`,
+        tag: `support_resolved_${updated.id}`,
+      }).catch(() => {});
+    }
+
+    return NextResponse.json({ success: true, ticket: formatted });
   } catch (err: any) {
     console.error('API /api/support/tickets PATCH fatal error:', err);
     return NextResponse.json({ success: false, error: err?.message }, { status: 500 });

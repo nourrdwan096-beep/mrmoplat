@@ -145,6 +145,34 @@ export async function createUnitItem(itemData: any) {
     .single();
 
   if (error) throw new Error(error.message);
+
+  if (data?.id && data?.course_id) {
+    import('@/lib/webPushServer')
+      .then(({ sendPushToEnrolledStudents }) => {
+        const type = data.item_type;
+        const title =
+          type === 'video'
+            ? 'فيديو وشرح جديد متاح 🎬'
+            : type === 'exam'
+            ? 'امتحان جديد متاح للحل 📝'
+            : type === 'homework'
+            ? 'واجب جديد مطلوب حله 📚'
+            : 'ملزمة ومذكرة جديدة متاحة 📄';
+        const url =
+          type === 'video'
+            ? `/watch/${data.course_id}/${data.id}`
+            : `/student/study/${data.course_id}?itemId=${data.id}`;
+
+        return sendPushToEnrolledStudents(data.course_id, {
+          title,
+          body: `تمت إضافة "${data.title || 'محتوى جديد'}" إلى الكورس.`,
+          url,
+          tag: `unit_item_${data.id}`,
+        });
+      })
+      .catch(() => {});
+  }
+
   revalidatePath('/teacher');
   return data;
 }

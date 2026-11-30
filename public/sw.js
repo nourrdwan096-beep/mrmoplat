@@ -1,24 +1,60 @@
 // MR. MOHAMED RADWAN EDUCATION PLATFORM - SERVICE WORKER
-// High-Reliability Cross-Device Push & Web Notification Engine
-// Supports Android (Chrome/Samsung/Edge), iOS (Safari PWA), Windows, macOS, Linux
+// High-Reliability Background Web Push Engine (Windows, Android, macOS, iOS PWA)
 
-const CACHE_NAME = 'mr-radwan-sw-v2';
+const CACHE_NAME = 'mr-radwan-sw-v3';
+const PRECACHE_ASSETS = [
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/apple-touch-icon.png',
+  '/logo.png',
+];
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_ASSETS).catch(() => {}))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
+  );
 });
 
-// Handle incoming Web Push events
+// Keep network-first/pass-through for HTML & API requests so auth & live data never stale
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/_next/')) return;
+
+  if (PRECACHE_ASSETS.includes(url.pathname)) {
+    event.respondWith(
+      caches.match(req).then((cached) => cached || fetch(req))
+    );
+  }
+});
+
+// Receive real encrypted Web Push payloads even when all tabs/browsers are closed
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'منصة مستر محمد رضوان 🌟',
-    body: 'تنبيه جديد على المنصة',
+    body: 'لديك تنبيه جديد على المنصة',
     url: '/',
     tag: 'mr_radwan_' + Date.now(),
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    requireInteraction: false,
+    data: {},
   };
 
   try {
@@ -26,54 +62,91 @@ self.addEventListener('push', (event) => {
       const json = event.data.json();
       payload = { ...payload, ...json };
     }
-  } catch (e) {
+  } catch {
     if (event.data) {
       payload.body = event.data.text();
     }
   }
 
+  const targetUrl = (payload.data && payload.data.url) || payload.url || '/';
+
   const options = {
     body: payload.body,
-    icon: payload.icon || '/logo.png',
-    badge: payload.badge || '/logo.png',
+    icon: payload.icon || '/pwa-192x192.png',
+    badge: payload.badge || '/pwa-192x192.png',
+    image: payload.image || undefined,
     dir: 'rtl',
     lang: 'ar',
-    tag: payload.tag,
+    tag: payload.tag || 'mr_radwan_' + Date.now(),
     renotify: true,
-    vibrate: [150, 75, 150, 75, 200],
+    requireInteraction: Boolean(payload.requireInteraction),
+    vibrate: [160, 80, 160, 80, 220],
     data: {
-      url: payload.url || '/',
+      ...(payload.data || {}),
+      url: targetUrl,
       timestamp: Date.now(),
     },
   };
 
-  event.waitUntil(
-    self.registration.showNotification(payload.title, options)
-  );
+  event.waitUntil(self.registration.showNotification(payload.title, options));
 });
 
-// Handle notification click across all platforms (Mobile & Desktop)
+// Handle notification click across Mobile & Desktop
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const rawUrl = (event.notification.data && event.notification.data.url) || '/';
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      // If a tab is already open with the platform, focus it and navigate
       for (const client of clientList) {
         if ('focus' in client) {
           client.focus();
           if ('navigate' in client && targetUrl) {
-            return client.navigate(targetUrl);
+            return client.navigate(targetUrl).catch(() => {});
           }
           return;
         }
       }
-      // Otherwise open a new window
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);
       }
     })
+  );
+});
+
+// Automatically re-sync subscription if browser rotates keys
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const res = await fetch('/api/notifications/push', { cache: 'no-store' });
+        if (!res.ok) return;
+        const { publicKey } = await res.json();
+        if (!publicKey) return;
+
+        const padding = '='.repeat((4 - (publicKey.length % 4)) % 4);
+        const base64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(base64);
+        const appKey = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) appKey[i] = raw.charCodeAt(i);
+
+        const newSub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appKey,
+        });
+
+        await fetch('/api/notifications/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'subscribe',
+            subscription: newSub.toJSON(),
+            platform: 'sw-refresh',
+          }),
+        });
+      } catch {}
+    })()
   );
 });

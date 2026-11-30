@@ -20,6 +20,9 @@ import {
   isTeacherEmail,
 } from '@/lib/serverAuth';
 import { normalizeAssistantPermissions } from '@/lib/assistantPermissions';
+import { sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
+
+const TEACHER_PUSH_ID = 'a0000000-0000-4000-8000-000000000001';
 
 export async function verifyMasterKeyAction(secretKey: string) {
   const session = await requireStaffSession();
@@ -450,6 +453,25 @@ export async function updateStudentStatusAction(
         .from('profiles')
         .update({ primary_device_fingerprint: null })
         .eq('id', studentId);
+    }
+
+    if (status === 'active') {
+      sendPushToUsers([studentId], {
+        title: otp ? 'تم قبول طلبك وإرسال كود التفعيل ✅' : 'تم تفعيل حسابك بالمنصة بنجاح 🎉',
+        body: otp
+          ? `أهلاً بك ${updatedProfile?.full_name || ''} في منصة مستر محمد رضوان! تم قبول حسابك وبإمكانك الآن استكمال التفعيل.`
+          : `أهلاً بك ${updatedProfile?.full_name || ''}! حسابك نشط الآن ويمكنك الدخول لمشاهدة الكورسات والمحاضرات.`,
+        url: '/student',
+        tag: `student_status_${studentId}_active`,
+        requireInteraction: true,
+      }).catch(() => {});
+    } else if (status === 'rejected') {
+      sendPushToUsers([studentId], {
+        title: 'تحديث بخصوص طلب التسجيل',
+        body: 'تمت مراجعة طلب تسجيلك في المنصة. يرجى مراجعة البيانات أو التواصل مع الإدارة.',
+        url: '/login',
+        tag: `student_status_${studentId}_rejected`,
+      }).catch(() => {});
     }
 
     return true;
@@ -2238,6 +2260,37 @@ export async function registerStudentAction(studentData: any) {
         details: detailsPayload,
       }]);
     } catch {}
+
+    // 12. Real Background Web Push to Teacher & Authorized Assistants
+    if (insertedUser?.id) {
+      const stageLabel = stage === 'middle' ? 'الإعدادي' : 'الثانوي';
+      const sysLabel = education_type === 'azhar' ? 'أزهر' : 'عام';
+      const studentFullName = studentData.fullName?.trim() || 'طالب جديد';
+      const pushBody = `سجّل الطالب "${studentFullName}" (${stageLabel} - الصف ${grade} ${sysLabel}) وينتظر المراجعة والقبول.`;
+
+      Promise.allSettled([
+        sendPushToUsers([TEACHER_PUSH_ID], {
+          title: 'طالب جديد بانتظار المراجعة 👤',
+          body: pushBody,
+          url: '/teacher/students?tab=pending',
+          tag: `pending_student_${insertedUser.id}`,
+          requireInteraction: true,
+        }),
+        sendPushToStaff(
+          {
+            title: 'طالب جديد بانتظار المراجعة 👤',
+            body: pushBody,
+            url: '/assistant/students',
+            tag: `pending_student_${insertedUser.id}`,
+            requireInteraction: true,
+          },
+          {
+            includeTeacher: false,
+            requiredStudentPerm: 'canApproveRegistrations',
+          }
+        ),
+      ]).catch(() => {});
+    }
 
     return { 
       success: true, 

@@ -44,6 +44,9 @@ import {
   sendNativeDeviceNotification,
   playNotificationChime,
   dispatchNewNotificationsToDevice,
+  syncDevicePushSubscription,
+  triggerServerPushTest,
+  needsIosHomeScreenInstallForPush,
 } from '@/lib/notificationsService';
 
 function formatRelativeTime(dateString: string): string {
@@ -159,15 +162,27 @@ export default function NotificationBell() {
   const [copiedText, setCopiedText] = useState(false);
 
   const [devicePermission, setDevicePermission] = useState<NotificationPermission | 'unsupported'>('default');
+  const [pushLinked, setPushLinked] = useState(false);
+  const [iosNeedsPwa, setIosNeedsPwa] = useState(false);
 
   const bellButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setMounted(true);
+    setIosNeedsPwa(needsIosHomeScreenInstallForPush());
     if (isDeviceNotificationSupported()) {
       setDevicePermission(getDeviceNotificationPermission());
     }
   }, []);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    if (getDeviceNotificationPermission() === 'granted') {
+      syncDevicePushSubscription(currentUser.id)
+        .then((ok) => setPushLinked(ok))
+        .catch(() => {});
+    }
+  }, [currentUser?.id]);
 
   const loadNotifications = useCallback(async () => {
     if (!currentUser?.id) return;
@@ -409,56 +424,81 @@ export default function NotificationBell() {
                       </div>
                     </div>
 
-                    {/* System / Device Notification Card */}
+                    {/* System / Device Background Push Card */}
                     {isDeviceNotificationSupported() && (
-                      <div className="p-3 rounded-2xl bg-gradient-to-l from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/40 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-black text-slate-800 dark:text-slate-200 truncate">
-                              إشعارات الجهاز (الموبايل والكمبيوتر)
-                            </p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {devicePermission === 'granted'
-                                ? 'الإشعارات مفعلة ومربوطة بجهازك بنجاح ✓'
-                                : devicePermission === 'denied'
-                                ? 'محظورة في إعدادات المتصفح (افتح القفل 🔒)'
-                                : 'تفعيل الإذن لاستقبال تنبيهات الدروس والردود فوراً'}
-                            </p>
+                      <div className="p-3 rounded-2xl bg-gradient-to-l from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/40 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-black text-slate-800 dark:text-slate-200 truncate">
+                                إشعارات الخلفية (ويندوز / أندرويد / آيفون)
+                              </p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                {iosNeedsPwa
+                                  ? 'أضف المنصة للشاشة الرئيسية في Safari لتفعيل الإشعارات'
+                                  : devicePermission === 'granted'
+                                  ? pushLinked
+                                    ? 'مفعلة ومربوطة بالسيرفر حتى عند إغلاق المنصة ✓'
+                                    : 'مفعلة وجاري مزامنة قناة الخلفية...'
+                                  : devicePermission === 'denied'
+                                  ? 'محظورة في إعدادات المتصفح (افتح القفل 🔒)'
+                                  : 'فعّل الإذن لوصول الإشعارات خارج المتصفح فوراً'}
+                              </p>
+                            </div>
                           </div>
-                        </div>
 
-                        {devicePermission === 'granted' ? (
-                          <button
-                            onClick={() => {
-                              playNotificationChime();
-                              sendNativeDeviceNotification(
-                                'منصة مستر محمد رضوان 🌟',
-                                'تم اختبار إشعار الجهاز بنجاح! أنت متصل وتصلك أحدث المستجدات فوراً.',
-                                '/'
-                              );
-                              showToast('تم إرسال إشعار تجريبي للجهاز 🔔');
-                            }}
-                            className="px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black shrink-0 hover:bg-emerald-200 transition-all flex items-center gap-1 active:scale-95"
-                            title="إرسال إشعار تجريبي للجهاز"
-                          >
-                            <Volume2 className="w-3.5 h-3.5" />
-                            <span>تجربة 🔔</span>
-                          </button>
-                        ) : devicePermission === 'denied' ? (
-                          <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 shrink-0">
-                            مغلق
-                          </span>
-                        ) : (
-                          <button
-                            onClick={handleEnableDeviceNotifications}
-                            disabled={isActivatingDevice}
-                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black shadow-sm shrink-0 transition-all active:scale-95 disabled:opacity-50 flex items-center gap-1"
-                          >
-                            <Bell className="w-3.5 h-3.5" />
-                            <span>{isActivatingDevice ? 'تفعيل...' : 'سماح 🔔'}</span>
-                          </button>
-                        )}
+                          {iosNeedsPwa ? (
+                            <span className="px-2 py-1 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-black shrink-0">
+                              أضف للشاشة ⬆️
+                            </span>
+                          ) : devicePermission === 'granted' ? (
+                            <button
+                              onClick={async () => {
+                                playNotificationChime();
+                                const synced = await syncDevicePushSubscription(currentUser?.id);
+                                setPushLinked(synced);
+                                const res = await triggerServerPushTest();
+                                if (res.sent === 0) {
+                                  await sendNativeDeviceNotification(
+                                    'منصة مستر محمد رضوان 🌟',
+                                    'تم اختبار إشعار الجهاز بنجاح! أنت متصل وتصلك أحدث المستجدات فوراً.',
+                                    '/'
+                                  );
+                                }
+                                showToast(
+                                  res.sent > 0
+                                    ? 'تم إرسال إشعار خلفية حقيقي من السيرفر 🔔'
+                                    : 'تم إرسال إشعار تجريبي للجهاز 🔔'
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black shrink-0 hover:bg-emerald-200 transition-all flex items-center gap-1 active:scale-95"
+                              title="إرسال إشعار تجريبي عبر السيرفر"
+                            >
+                              <Volume2 className="w-3.5 h-3.5" />
+                              <span>تجربة 🔔</span>
+                            </button>
+                          ) : devicePermission === 'denied' ? (
+                            <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 shrink-0">
+                              مغلق
+                            </span>
+                          ) : (
+                            <button
+                              onClick={async () => {
+                                await handleEnableDeviceNotifications();
+                                if (currentUser?.id) {
+                                  const ok = await syncDevicePushSubscription(currentUser.id);
+                                  setPushLinked(ok);
+                                }
+                              }}
+                              disabled={isActivatingDevice}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black shadow-sm shrink-0 transition-all active:scale-95 disabled:opacity-50 flex items-center gap-1"
+                            >
+                              <Bell className="w-3.5 h-3.5" />
+                              <span>{isActivatingDevice ? 'تفعيل...' : 'سماح 🔔'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 

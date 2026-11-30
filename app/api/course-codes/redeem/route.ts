@@ -228,6 +228,27 @@ export async function POST(req: NextRequest) {
     // 9. Lock activation device as Device #1 (Primary - undeletable) for this course
     const devMeta = await bindCoursePrimaryDeviceServer(cleanStudentId, codeCourseId, deviceContext, 'activation_code').catch(() => ({ maxDevices: 3, isUnlimited: false }));
 
+    // 10. Real Background Web Push notifications (Student + Teacher)
+    import('@/lib/webPushServer')
+      .then(async ({ sendPushToUsers }) => {
+        const studentLabel = (studentInfo?.fullName || session.fullName || 'طالب').trim();
+        await Promise.allSettled([
+          sendPushToUsers([cleanStudentId], {
+            title: 'تم تفعيل الكورس بنجاح 🎉',
+            body: `تم فتح محتوى "${courseTitle}" لك بالكامل! يمكنك المذاكرة الآن.`,
+            url: `/courses/${codeCourseId}`,
+            tag: `course_enrolled_${codeCourseId}_${cleanStudentId}`,
+          }),
+          sendPushToUsers(['a0000000-0000-4000-8000-000000000001'], {
+            title: 'اشتراك كورس جديد بكود تفعيل 💳',
+            body: `فعّل الطالب "${studentLabel}" الاشتراك في كورس "${courseTitle}" بكود (${cleanCode}).`,
+            url: '/teacher/codes',
+            tag: `teacher_enroll_${codeRecord.id}`,
+          }),
+        ]);
+      })
+      .catch(() => {});
+
     return NextResponse.json({
       success: true,
       courseId: codeCourseId,

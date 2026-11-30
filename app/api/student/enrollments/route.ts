@@ -112,6 +112,25 @@ export async function POST(req: NextRequest) {
       finalMethod
     ).catch(() => ({ maxDevices: 3, isUnlimited: false }));
 
+    if (!existing) {
+      import('@/lib/webPushServer')
+        .then(async ({ sendPushToUsers }) => {
+          const { data: cRow } = await supabaseAdmin
+            .from('courses')
+            .select('title')
+            .eq('id', cleanCourseId)
+            .maybeSingle();
+          const cTitle = cRow?.title || 'الكورس التعليمي';
+          await sendPushToUsers([cleanStudentId], {
+            title: 'تم فتح الكورس على حسابك 🎓',
+            body: `أصبح بإمكانك الآن دخول "${cTitle}" ومتابعة المحاضرات والملازم.`,
+            url: `/courses/${cleanCourseId}`,
+            tag: `enrolled_${cleanCourseId}_${cleanStudentId}`,
+          });
+        })
+        .catch(() => {});
+    }
+
     return NextResponse.json({
       success: true,
       courseId: cleanCourseId,

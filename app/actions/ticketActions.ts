@@ -3,6 +3,7 @@
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { revalidatePath } from 'next/cache';
 import { getServerSession, requireStaffSession, requireStudentOrStaffSession } from '@/lib/serverAuth';
+import { serializeSupportAttachments } from '@/lib/supportAttachments';
 
 function isUuid(str: string): boolean {
   if (!str) return false;
@@ -149,6 +150,8 @@ export async function createTicket(data: {
   subject: string;
   description: string;
   priority?: 'low' | 'normal' | 'high' | 'urgent';
+  attachment_url?: string | null;
+  attachments?: string[];
 }) {
   const session = await requireStudentOrStaffSession(data.student_id);
   if (!session) {
@@ -158,6 +161,8 @@ export async function createTicket(data: {
   const ticketNumber = Math.floor(1000 + Math.random() * 9000);
   const studentUuid = toValidUuid(session.isStaff ? data.student_id : session.id);
   const courseUuid = data.course_id && isUuid(data.course_id) ? data.course_id : null;
+  const serializedAttachment = serializeSupportAttachments(data.attachments || data.attachment_url);
+  const cleanDescription = (data.description || '').trim() || (serializedAttachment ? '📎 صورة مرفقة' : '');
 
   try {
     const { data: newTicket, error } = await supabaseAdmin
@@ -169,7 +174,7 @@ export async function createTicket(data: {
         course_id: courseUuid,
         ticket_type: data.ticket_type,
         subject: data.subject,
-        description: data.description,
+        description: cleanDescription,
         status: 'open',
         priority: data.priority || 'normal',
         created_at: new Date().toISOString(),
@@ -191,7 +196,8 @@ export async function createTicket(data: {
         ticket_id: ticketId,
         sender_id: studentUuid,
         sender_role: 'student',
-        message: data.description,
+        message: cleanDescription,
+        attachment_url: serializedAttachment,
         created_at: new Date().toISOString(),
       }]);
 
@@ -397,7 +403,8 @@ export async function addTicketMessage(
   _senderId: string,
   _senderRole: string,
   message: string,
-  _senderName?: string
+  _senderName?: string,
+  attachmentInput?: string | string[] | null
 ) {
   try {
     const session = await getServerSession();
@@ -434,6 +441,10 @@ export async function addTicketMessage(
 
     const senderRole = session.role;
     const isStaff = session.isStaff;
+    const serializedAttachment = serializeSupportAttachments(attachmentInput);
+    const cleanMsg = (message || '').trim() || (serializedAttachment ? '📎 صورة مرفقة' : '');
+    if (!cleanMsg) return null;
+
     const updatePayload: Record<string, any> = { updated_at: new Date().toISOString() };
     if (isStaff) {
       updatePayload.status = 'in_progress';
@@ -455,7 +466,8 @@ export async function addTicketMessage(
         ticket_id: ticketId,
         sender_id: resolvedSenderId,
         sender_role: senderRole,
-        message: message,
+        message: cleanMsg,
+        attachment_url: serializedAttachment,
         created_at: new Date().toISOString(),
       }])
       .select(`
@@ -472,7 +484,8 @@ export async function addTicketMessage(
           ticket_id: ticketId,
           sender_id: resolvedSenderId,
           sender_role: senderRole,
-          message: message,
+          message: cleanMsg,
+          attachment_url: serializedAttachment,
           created_at: new Date().toISOString(),
         }])
         .select()

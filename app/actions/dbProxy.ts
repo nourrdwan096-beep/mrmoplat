@@ -674,6 +674,18 @@ export async function saveItemServer(item: any): Promise<any> {
     }
   }
   const itemId = item.id && item.id.length === 36 ? item.id : crypto.randomUUID();
+  let isNewItem = !(item.id && item.id.length === 36);
+  if (!isNewItem) {
+    try {
+      const { data: existingItem } = await supabaseAdmin
+        .from('unit_items')
+        .select('id')
+        .eq('id', itemId)
+        .maybeSingle();
+      isNewItem = !existingItem?.id;
+    } catch {}
+  }
+
   const payload: Record<string, any> = {
     id: itemId,
     unit_id: item.unitId,
@@ -719,6 +731,32 @@ export async function saveItemServer(item: any): Promise<any> {
   } catch {}
 
   const i = data[0];
+  if (isNewItem && i?.course_id) {
+    import('@/lib/webPushServer')
+      .then(({ sendPushToEnrolledStudents }) => {
+        const type = i.item_type;
+        const title =
+          type === 'video'
+            ? 'فيديو وشرح جديد متاح 🎬'
+            : type === 'exam'
+            ? 'امتحان جديد متاح للحل 📝'
+            : type === 'homework'
+            ? 'واجب جديد مطلوب حله 📚'
+            : 'ملزمة ومذكرة جديدة متاحة 📄';
+        const url =
+          type === 'video'
+            ? `/watch/${i.course_id}/${i.id}`
+            : `/student/study/${i.course_id}?itemId=${i.id}`;
+
+        return sendPushToEnrolledStudents(i.course_id, {
+          title,
+          body: `تمت إضافة "${i.title || 'محتوى جديد'}" إلى الكورس.`,
+          url,
+          tag: `unit_item_${i.id}`,
+        });
+      })
+      .catch(() => {});
+  }
   return {
     id: i.id,
     unitId: i.unit_id,
@@ -1543,6 +1581,20 @@ export async function submitAndGradeExamServer(payload: {
     if (upsertErr) {
       console.warn('submitAndGradeExamServer upsert error:', upsertErr);
     }
+
+    // Notify Teacher in background about exam/homework submission
+    import('@/lib/webPushServer')
+      .then(({ sendPushToUsers }) => {
+        const studentName = session.fullName || 'طالب';
+        const kindLabel = itemData.item_type === 'homework' ? 'الواجب' : 'الامتحان';
+        return sendPushToUsers(['a0000000-0000-4000-8000-000000000001'], {
+          title: `تسليم ${kindLabel}: ${itemData.title || 'اختبار'} 📝`,
+          body: `سلّم الطالب "${studentName}" ${kindLabel} وحصل على ${percentage}% (${isPassed ? 'ناجح ✅' : 'لم يجتز ❌'}).`,
+          url: '/teacher',
+          tag: `exam_sub_${itemId}_${studentId}_${newAttemptsCount}`,
+        });
+      })
+      .catch(() => {});
 
     // SECURITY HARDENING: Never expose exact answer keys unless passed AND (homework OR final attempt used)!
     const canRevealModelAnswers =

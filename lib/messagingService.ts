@@ -193,6 +193,21 @@ export async function sendMessage(payload: {
     }
   }
 
+  if (typeof window !== 'undefined') {
+    try {
+      fetch('/api/notifications/broadcast-push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipientStudentId: payload.recipientStudentId || null,
+          isBroadcast: Boolean(payload.isBroadcast),
+          title: payload.title,
+          content: payload.content,
+        }),
+      }).catch(() => {});
+    } catch {}
+  }
+
   return newMsg;
 }
 

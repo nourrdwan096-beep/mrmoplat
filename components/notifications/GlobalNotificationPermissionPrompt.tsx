@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Bell, Sparkles, X, CheckCircle2, ShieldCheck, Volume2 } from 'lucide-react';
+import { Bell, X, CheckCircle2, Share2, Smartphone } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import {
   isDeviceNotificationSupported,
@@ -13,6 +13,8 @@ import {
   setDeviceNotificationEnabled,
   fetchUserNotifications,
   dispatchNewNotificationsToDevice,
+  syncDevicePushSubscription,
+  needsIosHomeScreenInstallForPush,
 } from '@/lib/notificationsService';
 
 export default function GlobalNotificationPermissionPrompt() {
@@ -20,27 +22,38 @@ export default function GlobalNotificationPermissionPrompt() {
   const [showPrompt, setShowPrompt] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [successGranted, setSuccessGranted] = useState(false);
+  const [needsIosPwa, setNeedsIosPwa] = useState(false);
   const pollerRef = useRef<NodeJS.Timeout | null>(null);
   const originalTitleRef = useRef<string>('');
 
-  // 1. One-time prompt check on entrance (Enforces asking user exactly ONCE)
+  // 1. Auto-sync real PushSubscription whenever user already granted Notification permission
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    if (getDeviceNotificationPermission() === 'granted') {
+      syncDevicePushSubscription(currentUser.id).catch(() => {});
+    }
+  }, [currentUser?.id]);
+
+  // 2. One-time prompt check on entrance (plus iOS Safari Home-Screen onboarding when needed)
   useEffect(() => {
     if (!isDeviceNotificationSupported()) return;
 
-    // Check if user or guest has already answered previously
+    const iosNeedsPwa = needsIosHomeScreenInstallForPush();
+    setNeedsIosPwa(iosNeedsPwa);
+
     if (hasAnsweredNotificationPrompt(currentUser?.id)) {
       return;
     }
 
-    // Check actual browser notification permission
     const perm = getDeviceNotificationPermission();
-    if (perm !== 'default') {
-      // Browser already has explicit grant or deny, record as answered
+    if (!iosNeedsPwa && perm !== 'default') {
       setNotificationPromptAnswered(currentUser?.id);
+      if (perm === 'granted' && currentUser?.id) {
+        syncDevicePushSubscription(currentUser.id).catch(() => {});
+      }
       return;
     }
 
-    // Show prompt after a gentle 2-second delay so page loads smoothly
     const timer = setTimeout(() => {
       setShowPrompt(true);
     }, 2000);
@@ -48,7 +61,7 @@ export default function GlobalNotificationPermissionPrompt() {
     return () => clearTimeout(timer);
   }, [currentUser?.id]);
 
-  // 2. Global background watcher for real-time device notification delivery (Even when tab is in background)
+  // 3. Global background watcher for live updates when tab is active or minimized
   useEffect(() => {
     if (typeof document !== 'undefined') {
       originalTitleRef.current = document.title;
@@ -60,17 +73,15 @@ export default function GlobalNotificationPermissionPrompt() {
         const notifs = await fetchUserNotifications(currentUser);
         dispatchNewNotificationsToDevice(currentUser.id, notifs);
 
-        // If tab is in background and there are unread notifications, pulse document title
-        const unreadCount = notifs.filter(n => !n.isRead).length;
+        const unreadCount = notifs.filter((n) => !n.isRead).length;
         if (typeof document !== 'undefined' && document.hidden && unreadCount > 0) {
           document.title = `(🔔 ${unreadCount} جديد) ${originalTitleRef.current || 'منصة مستر محمد رضوان'}`;
         }
-      } catch (err) {
+      } catch {
         // Silent background fallback
       }
     };
 
-    // When visibility changes (tab minimized or switched), check immediately and restore title when active
     const handleVisibilityChange = () => {
       if (document.hidden) {
         checkAndDispatch();
@@ -83,11 +94,7 @@ export default function GlobalNotificationPermissionPrompt() {
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    // Initial check after 3 seconds
     const initTimer = setTimeout(checkAndDispatch, 3000);
-
-    // Poll every 30 seconds across the whole app
     pollerRef.current = setInterval(checkAndDispatch, 30000);
 
     return () => {
@@ -120,9 +127,10 @@ export default function GlobalNotificationPermissionPrompt() {
   };
 
   const handleDismiss = () => {
-    // Mark permanently answered as "declined" so user is NEVER prompted again
     setNotificationPromptAnswered(currentUser?.id);
-    setDeviceNotificationEnabled(currentUser?.id, false);
+    if (!needsIosPwa) {
+      setDeviceNotificationEnabled(currentUser?.id, false);
+    }
     setShowPrompt(false);
   };
 
@@ -139,8 +147,6 @@ export default function GlobalNotificationPermissionPrompt() {
         style={{ direction: 'rtl' }}
       >
         <div className="p-5 rounded-3xl bg-white/95 dark:bg-slate-900/95 border-2 border-emerald-500/40 shadow-2xl shadow-emerald-500/15 backdrop-blur-xl relative overflow-hidden text-right">
-          
-          {/* Ambient high-tech background glow */}
           <div className="absolute top-0 right-0 w-36 h-36 bg-gradient-to-br from-sky-500/15 to-emerald-500/15 rounded-full blur-2xl pointer-events-none" />
 
           {successGranted ? (
@@ -148,17 +154,56 @@ export default function GlobalNotificationPermissionPrompt() {
               <CheckCircle2 className="w-8 h-8 shrink-0" />
               <div>
                 <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                  تم تفعيل إشعارات المنصة بنجاح! 🔔
+                  تم تفعيل إشعارات الخلفية بنجاح! 🔔
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 font-bold mt-0.5">
-                  ستصلك التنبيهات الفورية على هذا الجهاز بانتظام.
+                  ستصلك تنبيهات المنصة على جهازك مباشرة حتى عند إغلاق المتصفح.
                 </p>
               </div>
             </div>
+          ) : needsIosPwa ? (
+            <div className="space-y-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-emerald-500/25">
+                    <Smartphone className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                      تفعيل إشعارات الآيفون / الآيباد 🔔
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">
+                      لاستقبال التنبيهات حتى عند إغلاق المتصفح
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={handleDismiss}
+                  aria-label="إغلاق التنبيه"
+                  className="p-1 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 text-xs text-slate-700 dark:text-slate-200 font-bold leading-relaxed space-y-1">
+                <p className="flex items-center gap-1.5">
+                  <Share2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>1. اضغط على زر المشاركة (Share) في شريط Safari بالأسفل.</span>
+                </p>
+                <p>2. اختر &quot;إضافة إلى الشاشة الرئيسية&quot; (Add to Home Screen).</p>
+                <p>3. افتح المنصة من الأيقونة على الشاشة الرئيسية وفعّل الإشعارات.</p>
+              </div>
+
+              <button
+                onClick={handleDismiss}
+                className="w-full py-2.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-all"
+              >
+                فهمت، شكراً ✓
+              </button>
+            </div>
           ) : (
             <div className="space-y-3.5">
-              
-              {/* Header */}
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-emerald-500/25">
@@ -170,7 +215,7 @@ export default function GlobalNotificationPermissionPrompt() {
                         هل تريد السماح بالإشعارات؟
                       </h4>
                       <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
-                        تنبيهات حية
+                        إشعارات الخلفية
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">
@@ -188,12 +233,10 @@ export default function GlobalNotificationPermissionPrompt() {
                 </button>
               </div>
 
-              {/* Body explanation */}
               <p className="text-xs text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
-                هل تسمح للمنصة بإرسال تنبيهات فورية إلى جهازك عند نشر محاضرات جديدة، امتحانات، واجبات، أو إعلانات وتحديثات هامة من المعلم؟
+                فعّل الإشعارات لتصلك تنبيهات المنصة فوراً على جهازك (ويندوز، أندرويد، أو آيفون) عند تسجيل طالب جديد، وصول رد دعم، أو نشر محاضرات وامتحانات — حتى عند إغلاق المتصفح.
               </p>
 
-              {/* Action Buttons */}
               <div className="flex items-center gap-2 pt-1">
                 <button
                   onClick={handleGrant}
@@ -211,7 +254,6 @@ export default function GlobalNotificationPermissionPrompt() {
                   لا، لا أريد
                 </button>
               </div>
-
             </div>
           )}
         </div>

@@ -181,19 +181,54 @@ export async function markAllNotificationsAsRead(userId: string, notifIds: strin
   }
 }
 
+const PUSH_SYNCED_USER_KEY = 'mr_radwan_push_synced_user';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export function isIosDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return /iphone|ipad|ipod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+export function isRunningStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+    (window.navigator as any)?.standalone === true
+  );
+}
+
+export function needsIosHomeScreenInstallForPush(): boolean {
+  return isIosDevice() && !isRunningStandalone();
+}
+
+export function isPushManagerSupported(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+
 /**
  * Check if browser supports Device Push / Web Notifications
  */
 export function isDeviceNotificationSupported(): boolean {
   if (typeof window === 'undefined') return false;
-  return 'Notification' in window;
+  return 'Notification' in window || isIosDevice();
 }
 
 /**
  * Get device notification permission state
  */
 export function getDeviceNotificationPermission(): NotificationPermission | 'unsupported' {
-  if (!isDeviceNotificationSupported()) return 'unsupported';
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
   return Notification.permission;
 }
 
@@ -201,22 +236,21 @@ export function getDeviceNotificationPermission(): NotificationPermission | 'uns
  * Check if user or visitor has opted into device notifications
  */
 export function isDeviceNotificationEnabled(userId?: string): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
   try {
     if (userId) {
       const userVal = localStorage.getItem(DEVICE_NOTIF_PREFIX + userId);
       if (userVal === 'false') return false;
-      if (userVal === 'true' && isDeviceNotificationSupported() && Notification.permission === 'granted') {
+      if (userVal === 'true' && Notification.permission === 'granted') {
         return true;
       }
     }
     const globalVal = localStorage.getItem(GLOBAL_DEVICE_NOTIF_KEY);
     if (globalVal === 'false') return false;
-    if (globalVal === 'true' && isDeviceNotificationSupported() && Notification.permission === 'granted') {
+    if (globalVal === 'true' && Notification.permission === 'granted') {
       return true;
     }
-    // If not set yet, but user already granted browser permission to domain
-    if (isDeviceNotificationSupported() && Notification.permission === 'granted') {
+    if (Notification.permission === 'granted') {
       return true;
     }
     return false;
@@ -226,13 +260,94 @@ export function isDeviceNotificationEnabled(userId?: string): boolean {
 }
 
 /**
- * Toggle or enable device notifications and request browser permission
- * Also permanently records that user has answered the prompt
+ * Register SW and subscribe browser to server-side VAPID Web Push (works even when site/browser is closed)
+ */
+export async function syncDevicePushSubscription(
+  userId?: string,
+  force = false
+): Promise<boolean> {
+  if (!userId || !isPushManagerSupported()) return false;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+
+  try {
+    // Wait for or register the root Service Worker
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    }
+    await navigator.serviceWorker.ready;
+
+    const keyRes = await fetch('/api/notifications/push', { cache: 'no-store' });
+    if (!keyRes.ok) return false;
+    const keyData = await keyRes.json();
+    const publicKey = keyData?.publicKey;
+    if (!publicKey) return false;
+
+    const appServerKey = urlBase64ToUint8Array(publicKey);
+    let sub = await reg.pushManager.getSubscription();
+
+    // If an old subscription exists with a different applicationServerKey, re-subscribe cleanly
+    if (sub && force) {
+      try {
+        await sub.unsubscribe();
+        sub = null;
+      } catch {}
+    }
+
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey as unknown as BufferSource,
+      });
+    }
+
+    if (!sub) return false;
+
+    const subJson = sub.toJSON();
+    const syncRes = await fetch('/api/notifications/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'subscribe',
+        subscription: subJson,
+        platform: isIosDevice() ? 'ios-pwa' : /android/i.test(navigator.userAgent) ? 'android' : 'desktop',
+      }),
+    });
+
+    if (syncRes.ok) {
+      try {
+        sessionStorage.setItem(PUSH_SYNCED_USER_KEY, `${userId}:${sub.endpoint.slice(-24)}`);
+      } catch {}
+      return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn('syncDevicePushSubscription warning:', err);
+    return false;
+  }
+}
+
+export async function triggerServerPushTest(): Promise<{ success: boolean; sent: number }> {
+  try {
+    const res = await fetch('/api/notifications/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'test' }),
+    });
+    if (!res.ok) return { success: false, sent: 0 };
+    const data = await res.json();
+    return { success: Boolean(data.success), sent: Number(data.sent || 0) };
+  } catch {
+    return { success: false, sent: 0 };
+  }
+}
+
+/**
+ * Toggle or enable device notifications, request browser permission, AND subscribe to background Web Push
  */
 export async function requestDeviceNotificationPermission(userId?: string): Promise<boolean> {
-  if (!isDeviceNotificationSupported()) return false;
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
 
-  // Mark that user has answered the one-time prompt
   setNotificationPromptAnswered(userId);
 
   try {
@@ -244,11 +359,26 @@ export async function requestDeviceNotificationPermission(userId?: string): Prom
     if (perm === 'granted') {
       setDeviceNotificationEnabled(userId, true);
       playNotificationChime();
-      await sendNativeDeviceNotification(
-        'منصة مستر محمد رضوان 🌟',
-        'تم تفعيل إشعارات وتنبيهات المنصة بنجاح على هذا الجهاز! ستصلك التنبيهات الفورية بانتظام.',
-        '/'
-      );
+
+      // Register real background PushSubscription with VAPID server
+      const pushSubscribed = await syncDevicePushSubscription(userId, false);
+      if (pushSubscribed) {
+        const pushRes = await triggerServerPushTest();
+        if (pushRes.sent === 0) {
+          await sendNativeDeviceNotification(
+            'منصة مستر محمد رضوان 🌟',
+            'تم تفعيل إشعارات الخلفية بنجاح! ستصلك التنبيهات على جهازك حتى عند إغلاق المنصة.',
+            '/'
+          );
+        }
+      } else {
+        await sendNativeDeviceNotification(
+          'منصة مستر محمد رضوان 🌟',
+          'تم تفعيل إشعارات وتنبيهات المنصة بنجاح على هذا الجهاز! ستصلك التنبيهات الفورية بانتظام.',
+          '/'
+        );
+      }
+
       window.dispatchEvent(new CustomEvent('mr_radwan_notifications_updated'));
       return true;
     } else {
@@ -281,8 +411,8 @@ export async function sendNativeDeviceNotification(
 
     const options: any = {
       body,
-      icon: '/logo.png',
-      badge: '/logo.png',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
       dir: 'rtl',
       lang: 'ar',
       tag: tag || 'mr_radwan_' + Date.now(),

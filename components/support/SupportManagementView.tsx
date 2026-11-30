@@ -1,28 +1,22 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Headphones,
   Search,
-  Filter,
-  CheckCircle2,
-  Clock,
   Send,
   User,
   Phone,
   BookOpen,
   MessageSquare,
   AlertCircle,
-  Sparkles,
-  ExternalLink,
   ShieldCheck,
   ChevronRight,
-  ArrowRight,
   UserCheck,
   Zap,
   RefreshCw,
-  Info,
+  GraduationCap,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -36,6 +30,10 @@ import {
 } from '@/lib/supportService';
 import { fetchAssistants } from '@/lib/teacherService';
 import { fetchAllCourses, CourseData } from '@/lib/academicService';
+import { MAX_SUPPORT_IMAGES } from '@/lib/supportAttachments';
+import { compressSupportImage } from '@/lib/supportImageClient';
+import SupportAttachmentViewer from './SupportAttachmentViewer';
+import SupportImagePicker from './SupportImagePicker';
 
 interface SupportManagementViewProps {
   viewMode: 'teacher' | 'assistant';
@@ -81,9 +79,12 @@ export function SupportManagementView({
   const [selectedTicket, setSelectedTicket] = useState<SupportTicketData | null>(null);
   const [messages, setMessages] = useState<TicketMessage[]>([]);
   const [replyText, setReplyText] = useState('');
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [assigningAssistant, setAssigningAssistant] = useState(false);
+  const [deepLinkChecked, setDeepLinkChecked] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Mobile View Toggle
   const [mobileActiveView, setMobileActiveView] = useState<'list' | 'chat'>('list');
@@ -94,58 +95,84 @@ export function SupportManagementView({
     }
   }, [allowBothTypes, allowAcademic]);
 
-  const loadData = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    else setRefreshing(true);
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
 
-    try {
-      const role = (currentRole as any) || (viewMode === 'teacher' ? 'teacher' : 'assistant');
-      const staffId = currentUser?.id || 'staff-master';
-      const courseScope = viewMode === 'assistant' && !canManageAllCourses ? assignedCourseIds : [];
+      try {
+        const role = (currentRole as any) || (viewMode === 'teacher' ? 'teacher' : 'assistant');
+        const staffId = currentUser?.id || 'staff-master';
+        const courseScope = viewMode === 'assistant' && !canManageAllCourses ? assignedCourseIds : [];
 
-      const [staffTickets, allCourses, assistantsList] = await Promise.all([
-        fetchStaffTickets(staffId, role, courseScope),
-        fetchAllCourses(),
-        viewMode === 'teacher' ? fetchAssistants() : Promise.resolve([]),
-      ]);
+        const [staffTickets, allCourses, assistantsList] = await Promise.all([
+          fetchStaffTickets(staffId, role, courseScope),
+          fetchAllCourses(),
+          viewMode === 'teacher' ? fetchAssistants() : Promise.resolve([]),
+        ]);
 
-      const scopedTickets = (staffTickets || []).filter((t) => {
-        if (allowedTicketTypes && !allowedTicketTypes.includes(t.ticketType as any)) {
-          return false;
-        }
-        if (viewMode === 'assistant' && !canManageAllCourses) {
-          const cid = (t.courseId || t.course_id || '') as string;
-          if (cid && !assignedCourseIds.includes(cid)) {
+        const scopedTickets = (staffTickets || []).filter((t) => {
+          const tType = t.ticketType || t.ticket_type;
+          if (allowedTicketTypes && !allowedTicketTypes.includes(tType as any)) {
             return false;
           }
+          if (viewMode === 'assistant' && !canManageAllCourses) {
+            const cid = (t.courseId || t.course_id || '') as string;
+            if (cid && !assignedCourseIds.includes(cid)) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        const scopedCourses =
+          viewMode === 'assistant' && !canManageAllCourses
+            ? (allCourses || []).filter((c) => assignedCourseIds.includes(c.id))
+            : allCourses || [];
+
+        setTickets(scopedTickets);
+        setCourses(scopedCourses);
+        if (Array.isArray(assistantsList)) {
+          setAssistants(assistantsList);
         }
-        return true;
-      });
 
-      const scopedCourses =
-        viewMode === 'assistant' && !canManageAllCourses
-          ? (allCourses || []).filter((c) => assignedCourseIds.includes(c.id))
-          : allCourses || [];
+        // Deep-link via ?ticketId= if present on initial load
+        let deepLinked: SupportTicketData | undefined;
+        if (!deepLinkChecked && typeof window !== 'undefined') {
+          const params = new URLSearchParams(window.location.search);
+          const targetId = params.get('ticketId');
+          if (targetId) {
+            deepLinked = scopedTickets.find((t) => t.id === targetId);
+            if (deepLinked) {
+              setMobileActiveView('chat');
+            }
+          }
+          setDeepLinkChecked(true);
+        }
 
-      setTickets(scopedTickets);
-      setCourses(scopedCourses);
-      if (Array.isArray(assistantsList)) {
-        setAssistants(assistantsList);
+        setSelectedTicket((prev) => {
+          if (deepLinked) return deepLinked;
+          if (!prev) return scopedTickets.length > 0 ? scopedTickets[0] : null;
+          const updated = scopedTickets.find((t) => t.id === prev.id);
+          return updated || (scopedTickets.length > 0 ? scopedTickets[0] : null);
+        });
+      } catch (err) {
+        console.error('Error loading support data:', err);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-
-      // Keep selected ticket updated if it was selected
-      setSelectedTicket((prev) => {
-        if (!prev) return scopedTickets.length > 0 ? scopedTickets[0] : null;
-        const updated = scopedTickets.find((t) => t.id === prev.id);
-        return updated || (scopedTickets.length > 0 ? scopedTickets[0] : null);
-      });
-    } catch (err) {
-      console.error('Error loading support data:', err);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [currentRole, viewMode, currentUser?.id, assignedCourseIds, canManageAllCourses, allowedTicketTypes]);
+    },
+    [
+      currentRole,
+      viewMode,
+      currentUser?.id,
+      assignedCourseIds,
+      canManageAllCourses,
+      allowedTicketTypes,
+      deepLinkChecked,
+    ]
+  );
 
   useEffect(() => {
     loadData();
@@ -170,18 +197,19 @@ export function SupportManagementView({
     };
   }, [loadData]);
 
-  // Load messages when selected ticket changes with live polling
+  // Load messages when selected ticket changes
   useEffect(() => {
     if (!selectedTicket?.id) return;
+    let active = true;
     async function loadMsg(silent = false) {
       if (!silent) setMessagesLoading(true);
       try {
         const msgs = await getTicketMessages(selectedTicket!.id);
-        setMessages(msgs || []);
+        if (active) setMessages(msgs || []);
       } catch (err) {
         console.error('Failed to load ticket messages:', err);
       } finally {
-        if (!silent) setMessagesLoading(false);
+        if (active && !silent) setMessagesLoading(false);
       }
     }
     loadMsg();
@@ -190,16 +218,55 @@ export function SupportManagementView({
       loadMsg(true);
     }, 4000);
 
-    return () => clearInterval(interval);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTicket?.id]);
 
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
+
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const f = items[i].getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length === 0) return;
+    e.preventDefault();
+    const remaining = MAX_SUPPORT_IMAGES - attachedImages.length;
+    if (remaining <= 0) {
+      setActionError(`الحد الأقصى للصور في الرد الواحد هو ${MAX_SUPPORT_IMAGES} صور.`);
+      return;
+    }
+    try {
+      const next = [...attachedImages];
+      for (const f of files.slice(0, remaining)) {
+        const compressed = await compressSupportImage(f);
+        if (!next.includes(compressed)) next.push(compressed);
+      }
+      setAttachedImages(next);
+      setActionError(null);
+    } catch (err: any) {
+      setActionError(err?.message || 'تعذر لصق الصورة');
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTicket || !replyText.trim() || isSending) return;
+    if (!selectedTicket || (!replyText.trim() && attachedImages.length === 0) || isSending) return;
 
     const messageContent = replyText.trim();
+    const imagesSnapshot = [...attachedImages];
     setIsSending(true);
+    setActionError(null);
 
     try {
       const staffId = currentUser?.id || 'staff-master';
@@ -214,22 +281,36 @@ export function SupportManagementView({
           name: staffName,
           role: staffRole,
         },
-        messageContent
+        messageContent,
+        undefined,
+        undefined,
+        imagesSnapshot
       );
 
-      setMessages((prev) => [...prev, newMsg]);
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === newMsg.id)) return prev;
+        return [...prev, newMsg];
+      });
       setReplyText('');
+      setAttachedImages([]);
 
-      // If ticket was open, it transitions to in_progress automatically
       if (selectedTicket.status === 'open') {
-        setSelectedTicket((prev: any) => ({ ...prev, status: 'in_progress' }));
+        setSelectedTicket((prev: any) => ({
+          ...prev,
+          status: 'in_progress',
+          lastSenderRole: staffRole,
+        }));
         setTickets((prev) =>
-          prev.map((t) => (t.id === selectedTicket.id ? { ...t, status: 'in_progress' } : t))
+          prev.map((t) =>
+            t.id === selectedTicket.id
+              ? { ...t, status: 'in_progress', lastSenderRole: staffRole }
+              : t
+          )
         );
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error sending reply:', err);
-      setActionError('حدث خطأ أثناء إرسال الرد، يرجى المحاولة مرة أخرى.');
+      setActionError(err?.message || 'حدث خطأ أثناء إرسال الرد، يرجى المحاولة مرة أخرى.');
     } finally {
       setIsSending(false);
     }
@@ -249,9 +330,9 @@ export function SupportManagementView({
       setTickets((prev) =>
         prev.map((t) => (t.id === selectedTicket.id ? { ...t, status: newStatus } : t))
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error changing ticket status:', err);
-      setActionError('حدث خطأ أثناء تحديث حالة التذكرة.');
+      setActionError(err?.message || 'حدث خطأ أثناء تحديث حالة التذكرة.');
     }
   };
 
@@ -288,9 +369,9 @@ export function SupportManagementView({
             : t
         )
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error assigning assistant:', err);
-      setActionError('حدث خطأ أثناء تعيين المساعد للتذكرة.');
+      setActionError(err?.message || 'حدث خطأ أثناء تعيين المساعد للتذكرة.');
     } finally {
       setAssigningAssistant(false);
     }
@@ -298,24 +379,27 @@ export function SupportManagementView({
 
   // Filtered Tickets
   const filteredTickets = tickets.filter((t) => {
-    // Search
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const matchSubject = t.subject?.toLowerCase().includes(q);
-      const matchStudent = t.studentName?.toLowerCase().includes(q) || t.student?.full_name?.toLowerCase().includes(q);
+      const matchStudent =
+        t.studentName?.toLowerCase().includes(q) || t.student?.full_name?.toLowerCase().includes(q);
       const matchPhone = t.studentPhone?.includes(q) || t.student?.phone?.includes(q);
-      const matchNum = String(t.ticketNumber).includes(q);
-      if (!matchSubject && !matchStudent && !matchPhone && !matchNum) return false;
+      const matchCourse = (t.courseContextLabel || t.courseTitle || '').toLowerCase().includes(q);
+      const matchNum = String(t.ticketNumber || t.ticket_number).includes(q);
+      if (!matchSubject && !matchStudent && !matchPhone && !matchCourse && !matchNum) return false;
     }
 
-    // Status
     if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+    const tType = t.ticketType || t.ticket_type;
+    if (typeFilter !== 'all' && tType !== typeFilter) return false;
 
-    // Type
-    if (typeFilter !== 'all' && t.ticketType !== typeFilter) return false;
-
-    // Course
-    if (courseFilter !== 'all' && t.courseId !== courseFilter && t.course_id !== courseFilter) return false;
+    const cId = t.courseId || t.course_id;
+    if (courseFilter === 'none') {
+      if (cId || t.isEnrolledInAnyCourse) return false;
+    } else if (courseFilter !== 'all' && cId !== courseFilter) {
+      return false;
+    }
 
     return true;
   });
@@ -323,9 +407,15 @@ export function SupportManagementView({
   // Stats Counters
   const openCount = tickets.filter((t) => t.status === 'open').length;
   const inProgressCount = tickets.filter((t) => t.status === 'in_progress').length;
-  const resolvedCount = tickets.filter((t) => t.status === 'resolved' || t.status === 'closed').length;
-  const academicCount = tickets.filter((t) => t.ticketType === 'academic').length;
-  const technicalCount = tickets.filter((t) => t.ticketType === 'technical').length;
+  const resolvedCount = tickets.filter(
+    (t) => t.status === 'resolved' || t.status === 'closed'
+  ).length;
+  const academicCount = tickets.filter(
+    (t) => (t.ticketType || t.ticket_type) === 'academic'
+  ).length;
+  const technicalCount = tickets.filter(
+    (t) => (t.ticketType || t.ticket_type) === 'technical'
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -336,14 +426,16 @@ export function SupportManagementView({
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 text-xs font-bold">
               <Headphones className="w-3.5 h-3.5" />
               <span>
-                {viewMode === 'teacher' ? 'مركز إدارة الدعم - مستر محمد رضوان' : 'بوابة الدعم الفني والأكاديمي'}
+                {viewMode === 'teacher'
+                  ? 'مركز إدارة الدعم المتكامل - مستر محمد رضوان'
+                  : 'بوابة الدعم الفني والأكاديمي'}
               </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-black tracking-tight">
-              تذاكر الدعم الذكية والرد الفوري
+              تذاكر الدعم الذكية والرد الفوري بالصور
             </h1>
             <p className="text-slate-300 text-xs md:text-sm max-w-2xl leading-relaxed">
-              متابعة تساؤلات الطلاب في المنهج (أكاديمي) وحل مشاكل المشغل والامتحانات (فني) مع سجل كامل ومتابعة فورية.
+              ربط كامل لكل تذكرة ببيانات الطالب وكورساته المسجلة، مع استقبال وإرسال الصور وتنبيهات خلفية فورية.
             </p>
           </div>
 
@@ -406,21 +498,19 @@ export function SupportManagementView({
       )}
 
       {/* Filter Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-          {/* Search */}
           <div className="sm:col-span-4 relative">
             <Search className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
             <input
               type="text"
-              placeholder="بحث باسم الطالب، رقم الهاتف، أو رقم التذكرة..."
+              placeholder="بحث بالطالب، الهاتف، الكورس، أو رقم التذكرة..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs md:text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none"
             />
           </div>
 
-          {/* Status Filter */}
           <div className="sm:col-span-3">
             <select
               value={statusFilter}
@@ -434,7 +524,6 @@ export function SupportManagementView({
             </select>
           </div>
 
-          {/* Type Filter */}
           <div className="sm:col-span-2">
             <select
               value={typeFilter}
@@ -447,7 +536,6 @@ export function SupportManagementView({
             </select>
           </div>
 
-          {/* Course Filter */}
           <div className="sm:col-span-3">
             <select
               value={courseFilter}
@@ -455,6 +543,7 @@ export function SupportManagementView({
               className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs md:text-sm font-bold focus:ring-2 focus:ring-indigo-500 outline-none truncate"
             >
               <option value="all">جميع الكورسات</option>
+              <option value="none">مسجل بالمنصة (بدون كورس)</option>
               {courses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.title}
@@ -465,8 +554,8 @@ export function SupportManagementView({
         </div>
       </div>
 
-      {/* Main Split Layout: Ticket List (Right) + Active Chat (Left) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 min-h-[620px]">
+      {/* Main Split Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 min-h-[640px]">
         {/* Tickets List */}
         <div
           className={`lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 shadow-sm flex flex-col ${
@@ -480,7 +569,7 @@ export function SupportManagementView({
             </h2>
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-2.5 max-h-[600px] pr-1">
+          <div className="flex-1 overflow-y-auto space-y-2.5 max-h-[640px] pr-1">
             {loading ? (
               <div className="p-8 text-center text-xs text-slate-400 font-bold animate-pulse">
                 جاري تحميل التذاكر...
@@ -492,7 +581,15 @@ export function SupportManagementView({
             ) : (
               filteredTickets.map((ticket) => {
                 const isSelected = selectedTicket?.id === ticket.id;
-                const isAcademic = ticket.ticketType === 'academic';
+                const isAcademic = (ticket.ticketType || ticket.ticket_type) === 'academic';
+                const awaitingReply =
+                  ticket.lastSenderRole === 'student' &&
+                  (ticket.status === 'open' || ticket.status === 'in_progress');
+                const courseText =
+                  ticket.courseContextLabel ||
+                  ticket.courseTitle ||
+                  ticket.course?.title ||
+                  'مسجل في المنصة (غير مشترك في كورس)';
 
                 return (
                   <div
@@ -508,7 +605,7 @@ export function SupportManagementView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                             isAcademic
@@ -537,29 +634,58 @@ export function SupportManagementView({
                             ? 'تم الحل'
                             : 'مغلقة'}
                         </span>
+                        {awaitingReply && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-600 text-white">
+                            بانتظار الرد
+                          </span>
+                        )}
+                        {ticket.hasAttachments && (
+                          <span
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold"
+                            title="تحتوي على صور مرفقة"
+                          >
+                            <ImageIcon className="w-3 h-3" />
+                          </span>
+                        )}
                       </div>
-                      <span className="text-[11px] font-mono text-slate-400">#{ticket.ticketNumber}</span>
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                        #{ticket.ticketNumber || ticket.ticket_number}
+                      </span>
                     </div>
 
-                    <div>
+                    <div className="space-y-1">
                       <h4 className="font-bold text-xs md:text-sm text-slate-900 dark:text-white line-clamp-1">
                         {ticket.subject}
                       </h4>
-                      <p className="text-[11px] text-slate-500 font-medium line-clamp-1 mt-0.5">
-                        {ticket.studentName || ticket.student?.full_name || 'طالب'} •{' '}
-                        {ticket.courseTitle || ticket.course?.title || 'عام'}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        <span className="text-slate-700 dark:text-slate-200">
+                          {ticket.studentName || ticket.student?.full_name || 'طالب مسجل'}
+                        </span>
+                        <span className="text-slate-400">•</span>
+                        <span
+                          className={`line-clamp-1 ${
+                            ticket.isEnrolledInAnyCourse !== false
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {courseText}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800/60 font-semibold">
-                      <span>{new Date(ticket.createdAt || ticket.created_at || Date.now()).toLocaleDateString('ar-EG')}</span>
+                      <span>
+                        {new Date(
+                          ticket.updatedAt || ticket.createdAt || ticket.created_at || Date.now()
+                        ).toLocaleDateString('ar-EG')}
+                      </span>
                       {(ticket.assignedAssistantName || ticket.assigned_assistant?.full_name) && (
                         <span className="text-indigo-600 dark:text-indigo-400 font-bold">
                           المكلف: {ticket.assignedAssistantName || ticket.assigned_assistant?.full_name}
                         </span>
                       )}
                     </div>
-
                   </div>
                 );
               })
@@ -583,44 +709,79 @@ export function SupportManagementView({
                 <ChevronRight className="w-4 h-4" /> العودة لقائمة التذاكر
               </button>
 
-              {/* Ticket Meta & Action Toolbar */}
+              {/* Rich Student + Course Binding Header & Action Toolbar */}
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="space-y-2 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-mono font-black text-indigo-600 dark:text-indigo-400">
-                        #{selectedTicket.ticketNumber}
+                        #{selectedTicket.ticketNumber || selectedTicket.ticket_number}
                       </span>
                       <h3 className="font-black text-base text-slate-900 dark:text-white">
                         {selectedTicket.subject}
                       </h3>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-600 dark:text-slate-300 font-medium">
-                      <span className="flex items-center gap-1">
-                        <User className="w-3.5 h-3.5 text-slate-400" />
-                        {selectedTicket.studentName || selectedTicket.student?.full_name || 'طالب'}
+
+                    {/* Explicit Student Context Row */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+                        <User className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>
+                          {selectedTicket.studentName || selectedTicket.student?.full_name || 'طالب مسجل بالمنصة'}
+                        </span>
                       </span>
-                      {selectedTicket.studentPhone && (
-                        <span className="flex items-center gap-1 font-mono text-slate-500">
-                          <Phone className="w-3 h-3 text-slate-400" />
-                          {selectedTicket.studentPhone}
+
+                      {(selectedTicket.studentPhone || selectedTicket.student?.phone) && (
+                        <span className="inline-flex items-center gap-1 font-mono px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                          <Phone className="w-3 h-3 text-emerald-500" />
+                          {selectedTicket.studentPhone || selectedTicket.student?.phone}
                         </span>
                       )}
-                      <span className="flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-bold">
-                        <BookOpen className="w-3.5 h-3.5" />
-                        {selectedTicket.courseTitle || selectedTicket.course?.title || 'عام'}
+
+                      {selectedTicket.studentEducationSummary && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                          <GraduationCap className="w-3.5 h-3.5 text-slate-400" />
+                          {selectedTicket.studentEducationSummary}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Explicit Course Binding Row */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border ${
+                          selectedTicket.isEnrolledInAnyCourse !== false
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
+                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {selectedTicket.courseContextLabel ||
+                            selectedTicket.courseTitle ||
+                            selectedTicket.course?.title ||
+                            'مسجل في المنصة (غير مشترك في كورس)'}
+                        </span>
                       </span>
+
+                      {selectedTicket.enrolledCourses &&
+                        selectedTicket.enrolledCourses.length > 0 &&
+                        selectedTicket.courseId && (
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            (إجمالي الكورسات المسجل بها: {selectedTicket.enrolledCourses.length})
+                          </span>
+                        )}
                     </div>
                   </div>
 
                   {/* Status Switcher */}
-                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0 self-start">
                     <button
                       onClick={() => handleStatusChange('open')}
                       className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
                         selectedTicket.status === 'open'
                           ? 'bg-amber-500 text-white shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                       }`}
                     >
                       مفتوحة
@@ -630,7 +791,7 @@ export function SupportManagementView({
                       className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
                         selectedTicket.status === 'in_progress'
                           ? 'bg-blue-600 text-white shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                       }`}
                     >
                       قيد المعالجة
@@ -640,7 +801,7 @@ export function SupportManagementView({
                       className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
                         selectedTicket.status === 'resolved' || selectedTicket.status === 'closed'
                           ? 'bg-emerald-600 text-white shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                       }`}
                     >
                       تم الحل ✓
@@ -651,7 +812,7 @@ export function SupportManagementView({
                 {/* Assistant Assignment Dropdown (Teacher Mode) */}
                 {viewMode === 'teacher' && assistants.length > 0 && (
                   <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between gap-3 text-xs">
-                    <span className="text-slate-500 font-bold flex items-center gap-1.5">
+                    <span className="text-slate-500 dark:text-slate-400 font-bold flex items-center gap-1.5">
                       <UserCheck className="w-3.5 h-3.5 text-indigo-500" />
                       تكليف مساعد بهذه التذكرة:
                     </span>
@@ -684,15 +845,19 @@ export function SupportManagementView({
                   </div>
                 ) : (
                   messages.map((m) => {
+                    const role = m.senderRole || m.sender_role;
                     const isStaff =
-                      m.senderRole === 'teacher' ||
-                      m.senderRole === 'assistant' ||
-                      m.senderRole === 'super_admin';
+                      role === 'teacher' || role === 'assistant' || role === 'super_admin';
+                    const msgAttachments = m.attachments || [];
+                    const hidePlaceholderText =
+                      msgAttachments.length > 0 && m.message?.trim() === '📎 صورة مرفقة';
 
                     return (
                       <div
                         key={m.id}
-                        className={`flex gap-3 max-w-[85%] ${isStaff ? 'mr-auto flex-row-reverse' : 'ml-auto'}`}
+                        className={`flex gap-3 max-w-[85%] ${
+                          isStaff ? 'mr-auto flex-row-reverse' : 'ml-auto'
+                        }`}
                       >
                         <div
                           className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 font-bold text-xs ${
@@ -705,31 +870,52 @@ export function SupportManagementView({
                         </div>
 
                         <div
-                          className={`rounded-2xl p-3.5 space-y-1 shadow-sm text-xs md:text-sm ${
+                          className={`rounded-2xl p-3.5 space-y-1.5 shadow-sm text-xs md:text-sm ${
                             isStaff
                               ? 'bg-indigo-600 text-white'
                               : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-3 text-[11px] font-bold">
-                            <span className={isStaff ? 'text-indigo-100' : 'text-slate-600 dark:text-slate-300'}>
+                            <span
+                              className={
+                                isStaff ? 'text-indigo-100' : 'text-slate-600 dark:text-slate-300'
+                              }
+                            >
                               {m.senderName || (isStaff ? 'فريق الدعم' : 'الطالب')}
                             </span>
-                            <span className={`text-[10px] ${isStaff ? 'text-indigo-200' : 'text-slate-400'}`}>
-                              {new Date(m.createdAt || m.created_at || Date.now()).toLocaleTimeString('ar-EG', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                hour12: true,
-                              })}
+                            <span
+                              className={`text-[10px] ${
+                                isStaff ? 'text-indigo-200' : 'text-slate-400'
+                              }`}
+                            >
+                              {new Date(m.createdAt || m.created_at || Date.now()).toLocaleTimeString(
+                                'ar-EG',
+                                {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  hour12: true,
+                                }
+                              )}
                             </span>
-
                           </div>
-                          <p className="whitespace-pre-wrap leading-relaxed font-medium">{m.message}</p>
+
+                          {!hidePlaceholderText && m.message && (
+                            <p className="whitespace-pre-wrap leading-relaxed font-medium">
+                              {m.message}
+                            </p>
+                          )}
+
+                          <SupportAttachmentViewer
+                            attachmentUrl={m.attachmentUrl || m.attachment_url}
+                            attachments={msgAttachments}
+                          />
                         </div>
                       </div>
                     );
                   })
                 )}
+                <div ref={messagesEndRef} />
               </div>
 
               {/* Quick Canned Responses */}
@@ -752,20 +938,38 @@ export function SupportManagementView({
                 </div>
               </div>
 
-              {/* Reply Input Form */}
-              <form onSubmit={handleSendMessage} className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              {/* Reply Input Form with Multi-Image Upload + Paste */}
+              <form
+                onSubmit={handleSendMessage}
+                onPaste={handlePaste}
+                className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800"
+              >
+                <SupportImagePicker
+                  images={attachedImages}
+                  onChange={setAttachedImages}
+                  disabled={isSending}
+                  compact
+                  accent="indigo"
+                />
+
                 <div className="flex gap-2">
                   <textarea
                     rows={2}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="اكتب ردك الأكاديمي أو الفني للطالب هنا..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendMessage(e as unknown as React.FormEvent);
+                      }
+                    }}
+                    placeholder="اكتب ردك الأكاديمي أو الفني للطالب هنا (أو الصق صورة Ctrl+V)..."
                     className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-xs md:text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
                   />
                   <button
                     type="submit"
-                    disabled={!replyText.trim() || isSending}
-                    className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs md:text-sm flex items-center justify-center gap-2 transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0"
+                    disabled={(!replyText.trim() && attachedImages.length === 0) || isSending}
+                    className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs md:text-sm flex items-center justify-center gap-2 transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 self-end"
                   >
                     {isSending ? (
                       <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
@@ -784,7 +988,7 @@ export function SupportManagementView({
                 اختر تذكرة من القائمة لعرض المحادثة والرد عليها
               </h3>
               <p className="text-xs text-slate-400 mt-1 max-w-sm">
-                يمكنك الرد المباشر، تحويل الحالة إلى قيد المعالجة أو تم الحل، وتكليف المساعدين بكل سهولة.
+                يمكنك الرد بالرسائل والصور، تحويل الحالة إلى قيد المعالجة أو تم الحل، وتكليف المساعدين بكل سهولة.
               </p>
             </div>
           )}

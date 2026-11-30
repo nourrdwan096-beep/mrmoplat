@@ -75,6 +75,22 @@ export async function createAnnouncementServerAction(payload: {
       return { success: false, error: error.message };
     }
 
+    if ((payload.isPublished ?? true) === true) {
+      import('@/lib/webPushServer')
+        .then(({ sendPushToFilteredStudents }) =>
+          sendPushToFilteredStudents(
+            { stage: payload.targetStage || null, grade: payload.targetGrade || null },
+            {
+              title: `📢 ${payload.title || 'إعلان جديد في المنصة'}`,
+              body: (payload.content || '').trim().slice(0, 160) || 'إعلان جديد من مستر محمد رضوان.',
+              url: '/student',
+              tag: `announcement_${data?.id || Date.now()}`,
+            }
+          )
+        )
+        .catch(() => {});
+    }
+
     return { success: true, data };
   } catch (err: any) {
     console.error('createAnnouncementServerAction exception:', err);

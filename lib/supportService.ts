@@ -1,4 +1,9 @@
 import { fetchAssistants } from './teacherService';
+import {
+  buildTicketCourseContext,
+  parseSupportAttachments,
+  serializeSupportAttachments,
+} from './supportAttachments';
 
 export interface TicketSender {
   id: string;
@@ -17,6 +22,7 @@ export interface TicketMessage {
   message: string;
   attachment_url?: string | null;
   attachmentUrl?: string | null;
+  attachments?: string[];
   created_at: string;
   createdAt?: string;
   sender?: TicketSender | null;
@@ -35,10 +41,15 @@ export interface SupportTicket {
   studentPhone?: string;
   studentStage?: string;
   studentGrade?: number;
+  studentEducationType?: string;
+  studentEducationSummary?: string;
   course_id?: string | null;
   courseId?: string | null;
   course_title?: string | null;
   courseTitle?: string | null;
+  courseContextLabel?: string;
+  enrolledCourses?: Array<{ id: string; title: string }>;
+  isEnrolledInAnyCourse?: boolean;
   ticket_type: 'technical' | 'academic';
   ticketType?: 'technical' | 'academic';
   subject: string;
@@ -49,6 +60,9 @@ export interface SupportTicket {
   assignedToAssistantId?: string | null;
   assigned_assistant_name?: string | null;
   assignedAssistantName?: string | null;
+  lastSenderRole?: string;
+  messagesCount?: number;
+  hasAttachments?: boolean;
   created_at: string;
   createdAt?: string;
   updated_at: string;
@@ -57,19 +71,20 @@ export interface SupportTicket {
   student?: {
     id: string;
     full_name: string;
+    fullName?: string;
     phone?: string;
     stage?: string;
     grade?: number;
     education_type?: string;
+    educationType?: string;
   } | null;
-  assigned_assistant?: { id: string; full_name: string } | null;
+  assigned_assistant?: { id: string; full_name: string; fullName?: string } | null;
   messages?: TicketMessage[];
 }
 
 const LOCAL_TICKETS_KEY = 'mr_radwan_support_tickets_cache';
 const LOCAL_MESSAGES_KEY = 'mr_radwan_ticket_messages_cache';
 
-// Helper for local storage
 function getLocalTickets(): SupportTicket[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -83,7 +98,17 @@ function getLocalTickets(): SupportTicket[] {
 function saveLocalTickets(tickets: SupportTicket[]) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(LOCAL_TICKETS_KEY, JSON.stringify(tickets));
+    // Strip heavy base64 data URLs from localStorage cache so quota is never exceeded
+    const light = tickets.slice(0, 40).map((t) => ({
+      ...t,
+      messages: (t.messages || []).slice(-10).map((m) => ({
+        ...m,
+        attachment_url: null,
+        attachmentUrl: null,
+        attachments: undefined,
+      })),
+    }));
+    localStorage.setItem(LOCAL_TICKETS_KEY, JSON.stringify(light));
     window.dispatchEvent(new CustomEvent('mr_radwan_support_updated'));
     window.dispatchEvent(new CustomEvent('mr_radwan_notifications_updated'));
   } catch (e) {
@@ -104,7 +129,13 @@ function getLocalMessages(): TicketMessage[] {
 function saveLocalMessages(msgs: TicketMessage[]) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(LOCAL_MESSAGES_KEY, JSON.stringify(msgs));
+    const light = msgs.slice(-80).map((m) => ({
+      ...m,
+      attachment_url: null,
+      attachmentUrl: null,
+      attachments: undefined,
+    }));
+    localStorage.setItem(LOCAL_MESSAGES_KEY, JSON.stringify(light));
     window.dispatchEvent(new CustomEvent('mr_radwan_support_updated'));
     window.dispatchEvent(new CustomEvent('mr_radwan_notifications_updated'));
   } catch (e) {
@@ -112,12 +143,37 @@ function saveLocalMessages(msgs: TicketMessage[]) {
   }
 }
 
+function hydrateTicket(ticket: SupportTicket): SupportTicket {
+  const messages = (ticket.messages || []).map((m) => ({
+    ...m,
+    attachments: m.attachments || parseSupportAttachments(m.attachmentUrl || m.attachment_url),
+  }));
+  const ctx =
+    ticket.courseContextLabel
+      ? {
+          enrolledCourses: ticket.enrolledCourses || [],
+          isEnrolledInAnyCourse: Boolean(ticket.isEnrolledInAnyCourse),
+          courseContextLabel: ticket.courseContextLabel,
+        }
+      : buildTicketCourseContext({
+          courseId: ticket.courseId || ticket.course_id,
+          courseTitle: ticket.course?.title || ticket.courseTitle || ticket.course_title,
+          enrolledCourses: ticket.enrolledCourses || [],
+        });
+
+  return {
+    ...ticket,
+    courseContextLabel: ctx.courseContextLabel,
+    enrolledCourses: ctx.enrolledCourses,
+    isEnrolledInAnyCourse: ctx.isEnrolledInAnyCourse,
+    messages,
+  };
+}
+
 /**
- * Fetch all tickets for a specific student (Global API -> Supabase Admin)
+ * Fetch all tickets for a specific student
  */
 export async function getStudentTickets(studentId: string): Promise<SupportTicket[]> {
-  const local = getLocalTickets().filter((t) => t.student_id === studentId || t.studentId === studentId);
-
   try {
     const res = await fetch(`/api/support/tickets?studentId=${encodeURIComponent(studentId)}`, {
       cache: 'no-store',
@@ -126,31 +182,35 @@ export async function getStudentTickets(studentId: string): Promise<SupportTicke
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.tickets)) {
-        // Merge with cache
-        const remoteIds = new Set(data.tickets.map((t: any) => t.id));
-        const localOnly = local.filter((l) => !remoteIds.has(l.id));
-        const merged = [...data.tickets, ...localOnly];
-        saveLocalTickets(merged);
-        return merged;
+        const hydrated = data.tickets.map(hydrateTicket);
+        saveLocalTickets(hydrated);
+        return hydrated;
       }
     }
   } catch (err) {
     console.warn('getStudentTickets API error, using local fallback:', err);
   }
 
-  return local.sort((a, b) => new Date(b.createdAt || b.created_at || 0).getTime() - new Date(a.createdAt || a.created_at || 0).getTime());
+  const local = getLocalTickets().filter(
+    (t) => t.student_id === studentId || t.studentId === studentId
+  );
+  return local
+    .map(hydrateTicket)
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt || b.created_at || 0).getTime() -
+        new Date(a.createdAt || a.created_at || 0).getTime()
+    );
 }
 
 /**
- * Fetch tickets for staff with smart dispatching (Global API -> Supabase Admin)
+ * Fetch tickets for staff
  */
 export async function getStaffTickets(
   userId: string = '',
   role: string = 'teacher',
   assignedCourseIds: string[] = []
 ): Promise<SupportTicket[]> {
-  const local = getLocalTickets();
-
   try {
     const params = new URLSearchParams({
       role: role || 'teacher',
@@ -164,9 +224,8 @@ export async function getStaffTickets(
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.tickets)) {
-        let remoteTickets = data.tickets;
+        let remoteTickets: SupportTicket[] = data.tickets.map(hydrateTicket);
 
-        // Assistant smart dispatching filter if applicable
         if (role === 'assistant' && userId) {
           try {
             const assistants = await fetchAssistants();
@@ -179,8 +238,15 @@ export async function getStaffTickets(
             const assignedIds: string[] = perm?.assignedCourseIds || assignedCourseIds || [];
 
             remoteTickets = remoteTickets.filter((ticket: any) => {
-              if (ticket.assignedToAssistantId === userId || ticket.assigned_to_assistant_id === userId) return true;
-              if (ticket.ticketType === 'technical' || ticket.ticket_type === 'technical') return canTech;
+              if (
+                ticket.assignedToAssistantId === userId ||
+                ticket.assigned_to_assistant_id === userId
+              ) {
+                return true;
+              }
+              if (ticket.ticketType === 'technical' || ticket.ticket_type === 'technical') {
+                return canTech;
+              }
               if (ticket.ticketType === 'academic' || ticket.ticket_type === 'academic') {
                 if (!canAcademic) return false;
                 if (canAllCourses) return true;
@@ -190,9 +256,7 @@ export async function getStaffTickets(
               }
               return true;
             });
-          } catch {
-            // Keep remoteTickets as is
-          }
+          } catch {}
         }
 
         saveLocalTickets(remoteTickets);
@@ -203,12 +267,18 @@ export async function getStaffTickets(
     console.warn('getStaffTickets API error, using local fallback:', err);
   }
 
-  // Fallback to local tickets
-  return local.sort((a, b) => new Date(b.createdAt || b.created_at || 0).getTime() - new Date(a.createdAt || a.created_at || 0).getTime());
+  const local = getLocalTickets();
+  return local
+    .map(hydrateTicket)
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt || b.created_at || 0).getTime() -
+        new Date(a.createdAt || a.created_at || 0).getTime()
+    );
 }
 
 /**
- * Create a new support ticket (Global API -> Supabase Admin)
+ * Create a new support ticket (with optional image attachments)
  */
 export async function createTicket(data: {
   student_id: string;
@@ -220,101 +290,43 @@ export async function createTicket(data: {
   student_name?: string;
   student_phone?: string;
   course_title?: string;
+  attachments?: string[];
+  attachment_url?: string | null;
 }): Promise<SupportTicket> {
-  const ticketId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'ticket-' + Date.now();
-  const ticketNumber = Math.floor(1000 + Math.random() * 9000);
-  const now = new Date().toISOString();
+  const serializedAttachment = serializeSupportAttachments(data.attachments || data.attachment_url);
 
-  // 1. Optimistic local ticket
-  const optimisticTicket: SupportTicket = {
-    id: ticketId,
-    ticket_number: ticketNumber,
-    ticketNumber: ticketNumber,
-    student_id: data.student_id,
-    studentId: data.student_id,
-    student_name: data.student_name || 'طالب المنصة',
-    studentName: data.student_name || 'طالب المنصة',
-    student_phone: data.student_phone || '',
-    studentPhone: data.student_phone || '',
-    course_id: data.course_id || null,
-    courseId: data.course_id || null,
-    course_title: data.course_title || 'عام',
-    courseTitle: data.course_title || 'عام',
-    ticket_type: data.ticket_type,
-    ticketType: data.ticket_type,
-    subject: data.subject,
-    description: data.description,
-    status: 'open',
-    priority: data.priority || 'normal',
-    created_at: now,
-    createdAt: now,
-    updated_at: now,
-    updatedAt: now,
-    course: data.course_id ? { id: data.course_id, title: data.course_title || 'الكورس' } : null,
-    student: {
-      id: data.student_id,
-      full_name: data.student_name || 'طالب',
-      phone: data.student_phone || '',
-    },
-    messages: [
-      {
-        id: 'msg-' + Date.now(),
-        ticket_id: ticketId,
-        ticketId: ticketId,
-        sender_id: data.student_id,
-        senderId: data.student_id,
-        sender_role: 'student',
-        senderRole: 'student',
-        senderName: data.student_name || 'طالب',
-        message: data.description,
-        created_at: now,
-        createdAt: now,
-      },
-    ],
-  };
+  const res = await fetch('/api/support/tickets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      studentId: data.student_id,
+      studentName: data.student_name,
+      studentPhone: data.student_phone,
+      courseId: data.course_id,
+      ticketType: data.ticket_type,
+      subject: data.subject,
+      description: data.description,
+      priority: data.priority,
+      attachmentUrl: serializedAttachment,
+      attachments: data.attachments,
+    }),
+  });
 
-  const existingTickets = getLocalTickets();
-  saveLocalTickets([optimisticTicket, ...existingTickets]);
-
-  // 2. Global Sync via API Route
-  try {
-    const res = await fetch('/api/support/tickets', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        studentId: data.student_id,
-        studentName: data.student_name,
-        studentPhone: data.student_phone,
-        courseId: data.course_id,
-        ticketType: data.ticket_type,
-        subject: data.subject,
-        description: data.description,
-        priority: data.priority,
-      }),
-    });
-
-    if (res.ok) {
-      const resData = await res.json();
-      if (resData.success && resData.ticket) {
-        const serverTicket = resData.ticket;
-        const current = getLocalTickets().filter((t) => t.id !== ticketId && t.id !== serverTicket.id);
-        saveLocalTickets([serverTicket, ...current]);
-        return serverTicket;
-      }
-    }
-  } catch (apiErr) {
-    console.warn('createTicket API sync error, keeping optimistic ticket:', apiErr);
+  const resData = await res.json().catch(() => ({}));
+  if (!res.ok || !resData.success || !resData.ticket) {
+    throw new Error(resData?.error || 'تعذر إنشاء تذكرة الدعم، يرجى المحاولة مرة أخرى.');
   }
 
-  return optimisticTicket;
+  const serverTicket = hydrateTicket(resData.ticket);
+  const current = getLocalTickets().filter((t) => t.id !== serverTicket.id);
+  saveLocalTickets([serverTicket, ...current]);
+  return serverTicket;
 }
 
 /**
- * Get messages for a ticket (Global API -> Supabase Admin)
+ * Get messages for a ticket
  */
 export async function getTicketMessages(ticketId: string): Promise<TicketMessage[]> {
-  const localMsgs = getLocalMessages().filter((m) => m.ticket_id === ticketId || m.ticketId === ticketId);
-
   try {
     const res = await fetch(`/api/support/messages?ticketId=${encodeURIComponent(ticketId)}`, {
       cache: 'no-store',
@@ -323,73 +335,105 @@ export async function getTicketMessages(ticketId: string): Promise<TicketMessage
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.messages)) {
-        return data.messages;
+        return data.messages.map((m: TicketMessage) => ({
+          ...m,
+          attachments: m.attachments || parseSupportAttachments(m.attachmentUrl || m.attachment_url),
+        }));
       }
     }
   } catch (err) {
     console.warn('getTicketMessages API error, using local fallback:', err);
   }
 
-  return localMsgs.sort((a, b) => new Date(a.createdAt || a.created_at || 0).getTime() - new Date(b.createdAt || b.created_at || 0).getTime());
+  const localMsgs = getLocalMessages().filter(
+    (m) => m.ticket_id === ticketId || m.ticketId === ticketId
+  );
+  return localMsgs.sort(
+    (a, b) =>
+      new Date(a.createdAt || a.created_at || 0).getTime() -
+      new Date(b.createdAt || b.created_at || 0).getTime()
+  );
 }
 
 /**
- * Add a message to a ticket (Global API -> Supabase Admin)
+ * Add a message to a ticket (supports text AND/OR up to 3 image attachments)
  */
 export async function addTicketMessage(
   ticketId: string,
   arg2: string | { id?: string; name?: string; role?: string; fullName?: string },
   arg3?: string,
   arg4?: string,
-  arg5?: string
+  arg5?: string,
+  arg6?: string | string[] | null
 ): Promise<TicketMessage> {
   let senderId = 'anonymous';
   let senderRole: TicketMessage['sender_role'] = 'student';
   let senderName = 'مستخدم';
   let message = '';
-  let attachmentUrl: string | undefined = undefined;
+  let attachmentInput: string | string[] | null | undefined = undefined;
 
   if (typeof arg2 === 'object' && arg2 !== null) {
     senderId = arg2.id || 'anonymous';
     senderRole = (arg2.role as any) || 'student';
-    senderName = arg2.name || arg2.fullName || (senderRole === 'teacher' ? 'مستر محمد رضوان' : senderRole === 'assistant' ? 'فريق المساعدين' : 'طالب');
+    senderName =
+      arg2.name ||
+      arg2.fullName ||
+      (senderRole === 'teacher'
+        ? 'مستر محمد رضوان'
+        : senderRole === 'assistant'
+        ? 'فريق المساعدين'
+        : 'طالب');
     message = arg3 || '';
+    attachmentInput = arg4 || arg6;
   } else {
     senderId = arg2 || 'anonymous';
     senderRole = (arg3 as any) || 'student';
     message = arg4 || '';
-    senderName = arg5 || (senderRole === 'teacher' ? 'مستر محمد رضوان' : senderRole === 'assistant' ? 'فريق المساعدين' : 'طالب');
+    senderName =
+      arg5 ||
+      (senderRole === 'teacher'
+        ? 'مستر محمد رضوان'
+        : senderRole === 'assistant'
+        ? 'فريق المساعدين'
+        : 'طالب');
+    attachmentInput = arg6;
   }
 
-  const msgId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'msg-' + Date.now();
-  const now = new Date().toISOString();
+  const serializedAttachment = serializeSupportAttachments(attachmentInput);
 
-  // 1. Optimistic message
-  const optimisticMsg: TicketMessage = {
-    id: msgId,
-    ticket_id: ticketId,
-    ticketId: ticketId,
-    sender_id: senderId,
-    senderId: senderId,
-    sender_role: senderRole,
-    senderRole: senderRole,
-    senderName: senderName,
-    message: message,
-    created_at: now,
-    createdAt: now,
-    sender: {
-      id: senderId,
-      full_name: senderName,
-      role: senderRole,
-    },
+  const res = await fetch('/api/support/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ticketId,
+      senderId,
+      senderRole,
+      senderName,
+      message,
+      attachmentUrl: serializedAttachment,
+      attachments: Array.isArray(attachmentInput) ? attachmentInput : undefined,
+    }),
+  });
+
+  const resData = await res.json().catch(() => ({}));
+  if (!res.ok || !resData.success || !resData.message) {
+    throw new Error(resData?.error || 'تعذر إرسال الرسالة، يرجى المحاولة مرة أخرى.');
+  }
+
+  const savedMsg: TicketMessage = {
+    ...resData.message,
+    attachments:
+      resData.message.attachments ||
+      parseSupportAttachments(resData.message.attachmentUrl || resData.message.attachment_url),
   };
 
   const allMsgs = getLocalMessages();
-  saveLocalMessages([...allMsgs, optimisticMsg]);
+  saveLocalMessages([...allMsgs.filter((m) => m.id !== savedMsg.id), savedMsg]);
 
-  // Update local ticket status
+  const now = savedMsg.createdAt || new Date().toISOString();
+  const isStaff =
+    senderRole === 'teacher' || senderRole === 'assistant' || senderRole === 'super_admin';
   const allTickets = getLocalTickets();
-  const isStaff = senderRole === 'teacher' || senderRole === 'assistant' || senderRole === 'super_admin';
   const updatedTickets = allTickets.map((t) => {
     if (t.id === ticketId) {
       return {
@@ -403,151 +447,72 @@ export async function addTicketMessage(
   });
   saveLocalTickets(updatedTickets);
 
-  // 2. Global API sync
-  try {
-    const res = await fetch('/api/support/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ticketId,
-        senderId,
-        senderRole,
-        senderName,
-        message,
-        attachmentUrl,
-      }),
-    });
-
-    if (res.ok) {
-      const resData = await res.json();
-      if (resData.success && resData.message) {
-        return resData.message;
-      }
-    }
-  } catch (apiErr) {
-    console.warn('addTicketMessage API sync error:', apiErr);
-  }
-
-  return optimisticMsg;
+  return savedMsg;
 }
 
 /**
- * Update ticket status (Global API -> Supabase Admin)
+ * Update ticket status
  */
 export async function updateTicketStatus(
   ticketId: string,
   status: 'open' | 'in_progress' | 'resolved' | 'closed',
   assignedToOrActor?: { id?: string; name?: string; role?: string } | { id: string; name: string } | null,
-  actor?: { id?: string; name?: string; role?: string }
+  _actor?: { id?: string; name?: string; role?: string }
 ): Promise<SupportTicket | null> {
-  const now = new Date().toISOString();
   let assignedTo: { id: string; name: string } | null = null;
-
   if (assignedToOrActor && 'id' in assignedToOrActor && 'name' in assignedToOrActor) {
     assignedTo = assignedToOrActor as { id: string; name: string };
   }
 
-  // 1. Optimistic update
-  const allTickets = getLocalTickets();
-  let updatedTicket: SupportTicket | null = null;
-  const updatedList = allTickets.map((t) => {
-    if (t.id === ticketId) {
-      updatedTicket = {
-        ...t,
-        status,
-        assigned_to_assistant_id: assignedTo ? assignedTo.id : t.assigned_to_assistant_id,
-        assignedToAssistantId: assignedTo ? assignedTo.id : t.assignedToAssistantId,
-        assigned_assistant_name: assignedTo ? assignedTo.name : t.assigned_assistant_name,
-        assignedAssistantName: assignedTo ? assignedTo.name : t.assignedAssistantName,
-        updated_at: now,
-        updatedAt: now,
-      };
-      return updatedTicket;
-    }
-    return t;
+  const res = await fetch('/api/support/tickets', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ticketId,
+      status,
+      assignedToAssistantId: assignedTo ? assignedTo.id : undefined,
+    }),
   });
-  saveLocalTickets(updatedList);
 
-  // 2. Global API update
-  try {
-    const res = await fetch('/api/support/tickets', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ticketId,
-        status,
-        assignedToAssistantId: assignedTo ? assignedTo.id : undefined,
-      }),
-    });
-
-    if (res.ok) {
-      const resData = await res.json();
-      if (resData.success && resData.ticket) {
-        return resData.ticket;
-      }
-    }
-  } catch (apiErr) {
-    console.warn('updateTicketStatus API sync error:', apiErr);
+  const resData = await res.json().catch(() => ({}));
+  if (!res.ok || !resData.success || !resData.ticket) {
+    throw new Error(resData?.error || 'تعذر تحديث حالة التذكرة.');
   }
 
-  return updatedTicket;
+  const serverTicket = hydrateTicket(resData.ticket);
+  const allTickets = getLocalTickets();
+  saveLocalTickets(allTickets.map((t) => (t.id === ticketId ? serverTicket : t)));
+  return serverTicket;
 }
 
 /**
- * Assign ticket to assistant (Global API -> Supabase Admin)
+ * Assign ticket to assistant
  */
 export async function assignTicketToAssistant(
   ticketId: string,
   assistantId: string,
-  assistantName: string,
-  actor?: { id?: string; name?: string; role?: string }
+  _assistantName: string,
+  _actor?: { id?: string; name?: string; role?: string }
 ): Promise<SupportTicket | null> {
-  const now = new Date().toISOString();
-
-  // 1. Optimistic update
-  const allTickets = getLocalTickets();
-  let updatedTicket: SupportTicket | null = null;
-  const updatedList = allTickets.map((t) => {
-    if (t.id === ticketId) {
-      updatedTicket = {
-        ...t,
-        assigned_to_assistant_id: assistantId,
-        assignedToAssistantId: assistantId,
-        assignedAssistantName: assistantName,
-        assigned_assistant: { id: assistantId, full_name: assistantName },
-        status: 'in_progress',
-        updated_at: now,
-        updatedAt: now,
-      };
-      return updatedTicket;
-    }
-    return t;
+  const res = await fetch('/api/support/tickets', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ticketId,
+      status: 'in_progress',
+      assignedToAssistantId: assistantId,
+    }),
   });
-  saveLocalTickets(updatedList);
 
-  // 2. Global API sync
-  try {
-    const res = await fetch('/api/support/tickets', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ticketId,
-        status: 'in_progress',
-        assignedToAssistantId: assistantId,
-      }),
-    });
-
-    if (res.ok) {
-      const resData = await res.json();
-      if (resData.success && resData.ticket) {
-        return resData.ticket;
-      }
-    }
-  } catch (apiErr) {
-    console.warn('assignTicketToAssistant API sync error:', apiErr);
+  const resData = await res.json().catch(() => ({}));
+  if (!res.ok || !resData.success || !resData.ticket) {
+    throw new Error(resData?.error || 'تعذر تكليف المساعد بالتذكرة.');
   }
 
-  return updatedTicket;
+  const serverTicket = hydrateTicket(resData.ticket);
+  const allTickets = getLocalTickets();
+  saveLocalTickets(allTickets.map((t) => (t.id === ticketId ? serverTicket : t)));
+  return serverTicket;
 }
 
 // Aliases and Compatibility Exports
@@ -576,6 +541,8 @@ export async function createSupportTicket(data: {
   studentPhone?: string;
   courseTitle?: string;
   course_title?: string;
+  attachments?: string[];
+  attachmentUrl?: string | null;
 }): Promise<SupportTicket> {
   return createTicket({
     student_id: (data.studentId || data.student_id || '') as string,
@@ -587,5 +554,7 @@ export async function createSupportTicket(data: {
     student_name: data.studentName || data.student_name,
     student_phone: data.studentPhone,
     course_title: data.courseTitle || data.course_title,
+    attachments: data.attachments,
+    attachment_url: data.attachmentUrl,
   });
 }

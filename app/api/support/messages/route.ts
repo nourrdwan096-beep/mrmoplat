@@ -1,11 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { getServerSession } from '@/lib/serverAuth';
+import { getServerSession, VerifiedServerSession } from '@/lib/serverAuth';
+import { canAccessCourse } from '@/lib/assistantPermissions';
+import { parseSupportAttachments, serializeSupportAttachments } from '@/lib/supportAttachments';
+import { sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-// GET: Fetch messages for a specific ticket (owner or staff only)
+const TEACHER_ID = 'a0000000-0000-4000-8000-000000000001';
+
+function canAssistantAccessTicket(session: VerifiedServerSession, ticket: any): boolean {
+  if (session.isTeacher) return true;
+  if (session.role !== 'assistant') return false;
+  if (ticket.assigned_to_assistant_id === session.id) return true;
+
+  const matrix = session.assistantMatrix;
+  if (ticket.ticket_type === 'technical') {
+    return Boolean(matrix?.canHandleTechnicalSupport);
+  }
+  if (ticket.ticket_type === 'academic') {
+    if (!matrix?.canHandleAcademicSupport) return false;
+    if (!ticket.course_id) return true;
+    return canAccessCourse(matrix, ticket.course_id);
+  }
+  return false;
+}
+
+// GET: Fetch messages for a specific ticket (owner or authorized staff only)
 export async function GET(req: NextRequest) {
   try {
     const session = await getServerSession();
@@ -20,11 +42,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'معرف التذكرة مطلوب' }, { status: 400 });
     }
 
-    // Check ticket ownership / info
     const { data: ticket } = await supabaseAdmin
       .from('support_tickets')
       .select(`
+        id,
         student_id,
+        ticket_type,
+        course_id,
+        assigned_to_assistant_id,
         student:profiles!support_tickets_student_id_fkey(full_name),
         assigned_assistant:profiles!support_tickets_assigned_to_assistant_id_fkey(full_name)
       `)
@@ -37,6 +62,9 @@ export async function GET(req: NextRequest) {
 
     if (!session.isStaff && ticket.student_id !== session.id) {
       return NextResponse.json({ success: false, error: 'غير مصرح بعرض هذه المحادثة', messages: [] }, { status: 403 });
+    }
+    if (session.role === 'assistant' && !canAssistantAccessTicket(session, ticket)) {
+      return NextResponse.json({ success: false, error: 'غير مصرح للمساعد بعرض هذه التذكرة', messages: [] }, { status: 403 });
     }
 
     const { data: messages, error } = await supabaseAdmin
@@ -51,7 +79,9 @@ export async function GET(req: NextRequest) {
     }
 
     const studentObj = Array.isArray((ticket as any)?.student) ? (ticket as any).student[0] : (ticket as any)?.student;
-    const asstObj = Array.isArray((ticket as any)?.assigned_assistant) ? (ticket as any).assigned_assistant[0] : (ticket as any)?.assigned_assistant;
+    const asstObj = Array.isArray((ticket as any)?.assigned_assistant)
+      ? (ticket as any).assigned_assistant[0]
+      : (ticket as any)?.assigned_assistant;
     const studentName = studentObj?.full_name || 'الطالب';
     const assistantName = asstObj?.full_name || 'فريق المساعدين';
 
@@ -77,6 +107,7 @@ export async function GET(req: NextRequest) {
         message: m.message,
         attachmentUrl: m.attachment_url,
         attachment_url: m.attachment_url,
+        attachments: parseSupportAttachments(m.attachment_url),
         createdAt: m.created_at,
         created_at: m.created_at,
       };
@@ -89,7 +120,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST: Add a new message to a ticket (verified role and ownership)
+// POST: Add a new message (text and/or validated image attachments) + trigger real Web Push
 export async function POST(req: NextRequest) {
   try {
     const session = await getServerSession();
@@ -104,18 +135,36 @@ export async function POST(req: NextRequest) {
       message,
       attachmentUrl,
       attachment_url,
-    } = body;
+      attachments,
+    } = body || {};
 
     const targetTicketId = ticketId || ticket_id;
-    const cleanMsg = (message || '').trim();
+    const serializedAttachment = serializeSupportAttachments(
+      attachments || attachmentUrl || attachment_url
+    );
+    const cleanMsg = (message || '').trim() || (serializedAttachment ? '📎 صورة مرفقة' : '');
 
     if (!targetTicketId || !cleanMsg) {
-      return NextResponse.json({ success: false, error: 'معرف التذكرة والرسالة مطلوبان' }, { status: 400 });
+      return NextResponse.json(
+        { success: false, error: 'معرف التذكرة والرسالة أو الصورة المرفقة مطلوبان' },
+        { status: 400 }
+      );
     }
 
     const { data: ticket } = await supabaseAdmin
       .from('support_tickets')
-      .select('student_id')
+      .select(`
+        id,
+        ticket_number,
+        subject,
+        status,
+        ticket_type,
+        course_id,
+        student_id,
+        assigned_to_assistant_id,
+        course:courses(title),
+        student:profiles!support_tickets_student_id_fkey(full_name)
+      `)
       .eq('id', targetTicketId)
       .maybeSingle();
 
@@ -126,21 +175,28 @@ export async function POST(req: NextRequest) {
     if (!session.isStaff && ticket.student_id !== session.id) {
       return NextResponse.json({ success: false, error: 'غير مصرح بالرد على هذه التذكرة' }, { status: 403 });
     }
+    if (session.role === 'assistant' && !canAssistantAccessTicket(session, ticket)) {
+      return NextResponse.json({ success: false, error: 'غير مصرح للمساعد بالرد على هذه التذكرة' }, { status: 403 });
+    }
 
     const finalRole = session.isTeacher ? 'teacher' : session.isStaff ? 'assistant' : 'student';
     const resolvedSenderId = session.id;
+    const nowIso = new Date().toISOString();
 
     const newMsgId = crypto.randomUUID();
     const { data: insertedMsg, error: insertError } = await supabaseAdmin
       .from('ticket_messages')
-      .insert([{
-        id: newMsgId,
-        ticket_id: targetTicketId,
-        sender_id: resolvedSenderId,
-        sender_role: finalRole,
-        message: cleanMsg,
-        attachment_url: attachmentUrl || attachment_url || null,
-      }])
+      .insert([
+        {
+          id: newMsgId,
+          ticket_id: targetTicketId,
+          sender_id: resolvedSenderId,
+          sender_role: finalRole,
+          message: cleanMsg,
+          attachment_url: serializedAttachment,
+          created_at: nowIso,
+        },
+      ])
       .select()
       .single();
 
@@ -149,14 +205,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: insertError.message }, { status: 500 });
     }
 
-    // 2. Update ticket updated_at
+    // Update ticket status cleanly: staff reply -> in_progress (if open); student reply on resolved/closed -> in_progress
+    const ticketUpdates: Record<string, any> = { updated_at: nowIso };
+    if (session.isStaff && ticket.status === 'open') {
+      ticketUpdates.status = 'in_progress';
+    } else if (!session.isStaff && (ticket.status === 'resolved' || ticket.status === 'closed')) {
+      ticketUpdates.status = 'in_progress';
+    }
+
     await supabaseAdmin
       .from('support_tickets')
-      .update({
-        updated_at: new Date().toISOString(),
-      })
+      .update(ticketUpdates)
       .eq('id', targetTicketId);
 
+    const parsedAttachments = parseSupportAttachments(insertedMsg.attachment_url);
     const formatted = {
       id: insertedMsg.id,
       ticketId: insertedMsg.ticket_id,
@@ -165,13 +227,70 @@ export async function POST(req: NextRequest) {
       sender_id: insertedMsg.sender_id,
       senderRole: insertedMsg.sender_role,
       sender_role: insertedMsg.sender_role,
-      senderName: session.fullName || (finalRole === 'teacher' ? 'مستر / محمد رضوان' : finalRole === 'assistant' ? 'فريق المساعدين' : 'الطالب'),
+      senderName:
+        session.fullName ||
+        (finalRole === 'teacher'
+          ? 'مستر / محمد رضوان'
+          : finalRole === 'assistant'
+          ? 'فريق المساعدين'
+          : 'الطالب'),
       message: insertedMsg.message,
       attachmentUrl: insertedMsg.attachment_url,
       attachment_url: insertedMsg.attachment_url,
+      attachments: parsedAttachments,
       createdAt: insertedMsg.created_at,
       created_at: insertedMsg.created_at,
     };
+
+    // Real Background Web Push notification
+    const courseObj = Array.isArray((ticket as any).course) ? (ticket as any).course[0] : (ticket as any).course;
+    const studentObj = Array.isArray((ticket as any).student) ? (ticket as any).student[0] : (ticket as any).student;
+    const previewSnippet =
+      parsedAttachments.length > 0 && cleanMsg === '📎 صورة مرفقة'
+        ? 'أرسل صورة توضيحية جديدة 📷'
+        : cleanMsg.slice(0, 120);
+
+    if (session.isStaff) {
+      // Notify Student
+      if (ticket.student_id) {
+        const senderTitle = finalRole === 'teacher' ? 'رد جديد من مستر محمد رضوان 💬' : 'رد جديد من فريق الدعم 💬';
+        sendPushToUsers([ticket.student_id], {
+          title: `${senderTitle} (#${ticket.ticket_number})`,
+          body: `${ticket.subject}: ${previewSnippet}`,
+          url: `/student/support?ticketId=${ticket.id}`,
+          tag: `support_reply_${ticket.id}`,
+        }).catch(() => {});
+      }
+    } else {
+      // Student replied -> notify Teacher & Eligible Assistants
+      const stuName = studentObj?.full_name || session.fullName || 'الطالب';
+      const courseTag = courseObj?.title ? ` (${courseObj.title})` : ' (مسجل بالمنصة)';
+      const staffPushBody = `${stuName}${courseTag}: ${previewSnippet}`;
+      const staffPushTitle = `رد جديد من الطالب على التذكرة #${ticket.ticket_number} 💬`;
+
+      Promise.allSettled([
+        sendPushToUsers([TEACHER_ID], {
+          title: staffPushTitle,
+          body: staffPushBody,
+          url: `/teacher/support?ticketId=${ticket.id}`,
+          tag: `support_stu_reply_${ticket.id}`,
+        }),
+        sendPushToStaff(
+          {
+            title: staffPushTitle,
+            body: staffPushBody,
+            url: `/assistant/support?ticketId=${ticket.id}`,
+            tag: `support_stu_reply_${ticket.id}`,
+          },
+          {
+            includeTeacher: false,
+            requiredSupportType: ticket.ticket_type === 'academic' ? 'academic' : 'technical',
+            courseId: ticket.course_id || null,
+            specificAssistantId: ticket.assigned_to_assistant_id || null,
+          }
+        ),
+      ]).catch(() => {});
+    }
 
     return NextResponse.json({ success: true, message: formatted });
   } catch (err: any) {
