@@ -37,13 +37,13 @@ const DEVICE_NOTIF_PREFIX = 'mr_radwan_device_notifs_enabled_';
 const PROMPT_ANSWERED_PREFIX = 'mr_radwan_notif_prompt_answered_';
 const SEEN_NOTIF_PREFIX = 'mr_radwan_seen_notifs_';
 
-// Register Service Worker for cross-device web notifications (Android, iOS Safari, Desktop)
+// Register Service Worker for cross-device web notifications & automatic app updates (Android, iOS Safari, Desktop)
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js', { scope: '/' })
       .then((reg) => {
-        // Service worker active
+        reg.update().catch(() => {});
       })
       .catch((err) => {
         console.warn('SW registration info:', err);

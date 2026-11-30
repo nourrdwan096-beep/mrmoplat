@@ -8,6 +8,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import ThemeToggle from '@/components/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
+import PWAInstallButton from '@/components/PWAInstallButton';
 import {
   Sun,
   Moon,
@@ -154,6 +155,9 @@ export default function Navbar({ onOpenLogin, onOpenRegister }: NavbarProps) {
 
           {/* Left Actions: Notification Bell + Theme Toggle + Auth Buttons / User Area */}
           <div className="flex items-center gap-2 shrink-0">
+            {/* In-App PWA Install Button */}
+            <PWAInstallButton variant="compact" className="hidden sm:inline-flex" />
+
             {/* Notification Bell (for authenticated users) */}
             {currentUser && <NotificationBell />}
 
@@ -253,6 +257,9 @@ export default function Navbar({ onOpenLogin, onOpenRegister }: NavbarProps) {
               <PhoneCall className="w-4 h-4 text-violet-500" />
               التواصل ومنصات المستر
             </Link>
+            <div className="pt-1">
+              <PWAInstallButton variant="sidebar" />
+            </div>
             {!currentUser && (
               <button
                 onClick={() => {

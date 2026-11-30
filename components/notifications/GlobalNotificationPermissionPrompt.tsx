@@ -41,7 +41,13 @@ export default function GlobalNotificationPermissionPrompt() {
     const iosNeedsPwa = needsIosHomeScreenInstallForPush();
     setNeedsIosPwa(iosNeedsPwa);
 
-    if (hasAnsweredNotificationPrompt(currentUser?.id)) {
+    if (iosNeedsPwa) {
+      try {
+        if (localStorage.getItem('mr_radwan_ios_pwa_guide_dismissed') === 'true') {
+          return;
+        }
+      } catch {}
+    } else if (hasAnsweredNotificationPrompt(currentUser?.id)) {
       return;
     }
 
@@ -127,8 +133,12 @@ export default function GlobalNotificationPermissionPrompt() {
   };
 
   const handleDismiss = () => {
-    setNotificationPromptAnswered(currentUser?.id);
-    if (!needsIosPwa) {
+    if (needsIosPwa) {
+      try {
+        localStorage.setItem('mr_radwan_ios_pwa_guide_dismissed', 'true');
+      } catch {}
+    } else {
+      setNotificationPromptAnswered(currentUser?.id);
       setDeviceNotificationEnabled(currentUser?.id, false);
     }
     setShowPrompt(false);

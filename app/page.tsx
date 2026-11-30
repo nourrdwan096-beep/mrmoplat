@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Navbar from '@/components/Navbar';
 import AnnouncementsBanner from '@/components/AnnouncementsBanner';
@@ -15,12 +15,38 @@ import CourseDetailModal from '@/components/CourseDetailModal';
 import ElevatorScroll from '@/components/ElevatorScroll';
 import { Course } from '@/lib/types';
 import { useAuth } from '@/context/AuthContext';
-import { CheckCircle2, AlertTriangle, Clock, ArrowLeft, ShieldAlert, Sparkles, MessageCircle } from 'lucide-react';
+import { isRunningStandalone } from '@/lib/notificationsService';
+import { CheckCircle2, AlertTriangle, Clock, ArrowLeft, ShieldAlert, Sparkles, MessageCircle, LayoutDashboard } from 'lucide-react';
 import Link from 'next/link';
 
 export default function HomePage() {
   const router = useRouter();
   const { currentUser, isDeviceBanned, currentRole } = useAuth();
+
+  // When launched directly from an installed Mobile/Desktop PWA icon, auto-open the user's own dashboard
+  useEffect(() => {
+    if (typeof window === 'undefined' || !currentUser) return;
+    if (!isRunningStandalone()) return;
+    try {
+      if (sessionStorage.getItem('mr_radwan_pwa_routed') === '1') return;
+    } catch {}
+
+    let targetPath = '';
+    if (currentUser.role === 'teacher' || currentUser.role === 'super_admin') {
+      targetPath = '/teacher';
+    } else if (currentUser.role === 'assistant') {
+      targetPath = '/assistant';
+    } else if (currentUser.role === 'student' && currentUser.status === 'active') {
+      targetPath = '/student';
+    }
+
+    if (targetPath) {
+      try {
+        sessionStorage.setItem('mr_radwan_pwa_routed', '1');
+      } catch {}
+      router.replace(targetPath);
+    }
+  }, [currentUser, router]);
 
   // Modals state
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
@@ -146,6 +172,30 @@ export default function HomePage() {
               <div className="flex-1 text-sm font-bold">
                 ⚠️ هذا الجهاز محظور أمنياً من قبل إدارة المنصة لمخالفة سياسات التسجيل. لا يمكن تسجيل حساب جديد أو الدخول من هذا الجهاز.
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Teacher / Assistant Quick Portal Banner */}
+        {currentUser && (currentRole === 'teacher' || currentRole === 'super_admin' || currentRole === 'assistant') && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
+            <div className="bg-violet-500/10 border-2 border-violet-500/30 text-violet-900 dark:text-violet-200 p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-3">
+                <LayoutDashboard className="w-6 h-6 text-violet-600 dark:text-violet-400 shrink-0" />
+                <div className="text-sm font-black">
+                  {currentRole === 'assistant'
+                    ? `مرحباً بك يا ${currentUser.fullName} — حساب المساعد المعتمد نشط وجاهز.`
+                    : `مرحباً بك يا مستر محمد رضوان — لوحة الإدارة الشاملة جاهزة.`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => router.push(currentRole === 'assistant' ? '/assistant' : '/teacher')}
+                className="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-black flex items-center gap-2 transition-transform active:scale-95 shrink-0"
+              >
+                <span>{currentRole === 'assistant' ? 'الدخول لبوابة المساعد' : 'الدخول للوحة المعلم'}</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
             </div>
           </div>
         )}

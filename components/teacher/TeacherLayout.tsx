@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
+import PWAInstallButton from '@/components/PWAInstallButton';
 
 const SIDEBAR_LINKS = [
   { href: '/teacher', label: 'الرئيسية', icon: LayoutDashboard },
@@ -189,8 +190,9 @@ export function TeacherLayout({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* User & Logout */}
-          <div className="pt-6 mt-6 border-t border-slate-200 dark:border-slate-800">
+          {/* Install PWA + User & Logout */}
+          <div className="pt-6 mt-6 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+            <PWAInstallButton variant="sidebar" />
             <button 
               onClick={handleLogout}
               className="flex items-center gap-4 w-full px-4 py-3.5 rounded-2xl font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-all duration-200"

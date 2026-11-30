@@ -12,12 +12,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { normalizeEasternArabicDigits, analyzePasswordScript } from '@/lib/utils';
+import PWAInstallButton from '@/components/PWAInstallButton';
 
 type ForgotStep = 'identify' | 'waiting_approval' | 'set_new_password' | 'completed';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { loginWithCredentials } = useAuth();
+  const { currentUser, loginWithCredentials } = useAuth();
 
   const [formData, setFormData] = useState({ email: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
@@ -62,6 +63,20 @@ export default function LoginPage() {
       setForgotStep('identify');
     }
   }, []);
+
+  // Automatically forward already signed-in users straight to their exact dashboard
+  useEffect(() => {
+    if (isForgotMode || showOtp || isLoading) return;
+    if (!currentUser) return;
+
+    if (currentUser.role === 'teacher' || currentUser.role === 'super_admin') {
+      router.replace('/teacher');
+    } else if (currentUser.role === 'assistant') {
+      router.replace('/assistant');
+    } else if (currentUser.role === 'student' && currentUser.status === 'active') {
+      router.replace('/student');
+    }
+  }, [currentUser, isForgotMode, showOtp, isLoading, router]);
 
   const getClientDeviceContext = async () => {
     try {
@@ -391,10 +406,13 @@ export default function LoginPage() {
             </div>
           </Link>
 
-          <Link href="/register" className="text-xs font-bold text-slate-500 hover:text-violet-600 dark:hover:text-violet-400 transition-colors flex items-center gap-1">
-            ليس لديك حساب؟ إنشاء حساب
-            <ArrowRight className="w-3 h-3 rotate-180" />
-          </Link>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton variant="compact" />
+            <Link href="/register" className="text-xs font-bold text-slate-500 hover:text-violet-600 dark:hover:text-violet-400 transition-colors flex items-center gap-1">
+              ليس لديك حساب؟ إنشاء حساب
+              <ArrowRight className="w-3 h-3 rotate-180" />
+            </Link>
+          </div>
         </div>
 
         {/* Center Workspace */}

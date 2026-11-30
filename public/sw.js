@@ -1,7 +1,7 @@
 // MR. MOHAMED RADWAN EDUCATION PLATFORM - SERVICE WORKER
 // High-Reliability Background Web Push Engine (Windows, Android, macOS, iOS PWA)
 
-const CACHE_NAME = 'mr-radwan-sw-v3';
+const CACHE_NAME = 'mr-radwan-sw-v4';
 const PRECACHE_ASSETS = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -29,7 +29,13 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Keep network-first/pass-through for HTML & API requests so auth & live data never stale
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+// Keep live network for all pages, JS bundles & APIs so updates reflect immediately in both browser tabs and installed apps
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -39,7 +45,19 @@ self.addEventListener('fetch', (event) => {
 
   if (PRECACHE_ASSETS.includes(url.pathname)) {
     event.respondWith(
-      caches.match(req).then((cached) => cached || fetch(req))
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          const networkFetch = fetch(req)
+            .then((res) => {
+              if (res && res.ok) {
+                cache.put(req, res.clone()).catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || networkFetch;
+        })
+      )
     );
   }
 });

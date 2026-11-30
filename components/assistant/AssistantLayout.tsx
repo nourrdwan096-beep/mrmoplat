@@ -30,6 +30,7 @@ import {
 } from '@/lib/assistantPermissions';
 import ThemeToggle from '@/components/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
+import PWAInstallButton from '@/components/PWAInstallButton';
 
 export function AssistantLayout({ children }: { children: React.ReactNode }) {
   const { currentUser, currentRole, logout } = useAuth();
@@ -273,8 +274,9 @@ export function AssistantLayout({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Logout */}
-          <div className="pt-6 mt-6 border-t border-slate-200 dark:border-slate-800">
+          {/* Install PWA + Logout */}
+          <div className="pt-6 mt-6 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+            <PWAInstallButton variant="sidebar" />
             <button
               onClick={handleLogout}
               className="flex items-center gap-3 w-full px-4 py-3 rounded-2xl font-bold text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors"
