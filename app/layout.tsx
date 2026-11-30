@@ -5,6 +5,7 @@ import { AuthProvider } from '@/context/AuthContext';
 import GlobalNotificationPermissionPrompt from '@/components/notifications/GlobalNotificationPermissionPrompt';
 import AnnouncementsBanner from '@/components/AnnouncementsBanner';
 import OfflineIndicator from '@/components/OfflineIndicator';
+import PlatformLaunchIntro from '@/components/PlatformLaunchIntro';
 
 export const viewport: Viewport = {
   themeColor: '#059669',
@@ -88,6 +89,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
         <ThemeProvider>
           <AuthProvider>
+            <PlatformLaunchIntro />
             <AnnouncementsBanner />
             {children}
             <GlobalNotificationPermissionPrompt />
