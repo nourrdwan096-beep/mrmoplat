@@ -21,6 +21,7 @@ import {
   getCachedCoursesSnapshot,
   getCachedCourseCurriculumSnapshot,
   fetchCourseCurriculum,
+  fetchUnitsByCourse,
   saveUnit,
   removeUnit,
   saveUnitItem,
