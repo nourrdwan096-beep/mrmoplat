@@ -28,6 +28,7 @@ interface EnglishSpotlight {
   phonetic: string;
   category: string;
   arabicMeaning: string;
+  usageNote: string;
 }
 
 const ENGLISH_SPOTLIGHTS: EnglishSpotlight[] = [
@@ -36,30 +37,42 @@ const ENGLISH_SPOTLIGHTS: EnglishSpotlight[] = [
     phonetic: '/ˈpræktɪs meɪks pəˈfekʃən/',
     category: 'Fluency & Mastery',
     arabicMeaning: 'الممارسة المستمرة تصنع الإتقان والتفوق',
+    usageNote: 'Ideal opening expression for persuasive essays & study reflections',
   },
   {
     phrase: 'Every cloud has a silver lining',
     phonetic: '/ˈevri klaʊd hæz ə ˈsɪlvə ˈlaɪnɪŋ/',
     category: 'Exam Idioms',
     arabicMeaning: 'في كل محنة منحة خفية وبداية لنجاح جديد',
+    usageNote: 'Frequently tested in Thanaweya Amma comprehension & idiom questions',
   },
   {
     phrase: 'Actions speak louder than words',
     phonetic: '/ˈækʃənz spiːk ˈlaʊdə ðæn wɜːdz/',
     category: 'Proverbs & Usage',
     arabicMeaning: 'الأفعال والإنجازات أبلغ أثراً من الأقوال',
+    usageNote: 'Classic proverb used in formal translation & paragraph conclusions',
   },
   {
     phrase: 'A blessing in disguise',
     phonetic: '/ə ˈblesɪŋ ɪn dɪsˈɡaɪz/',
     category: 'Essential Expressions',
     arabicMeaning: 'أمر يبدو صعباً في ظاهره لكنه يحمل خيراً كبيراً',
+    usageNote: 'Common collocation in narrative passages and vocabulary MCQs',
   },
   {
     phrase: 'Where there is a will, there is a way',
     phonetic: '/weə ðeər ɪz ə wɪl ðeər ɪz ə weɪ/',
     category: 'Study Mindset',
     arabicMeaning: 'حيثما توجد الإرادة القوية يُفتح طريق التفوق',
+    usageNote: 'High-impact closing line for English essay writing tasks',
+  },
+  {
+    phrase: 'Knowledge is power',
+    phonetic: '/ˈnɒlɪdʒ ɪz ˈpaʊər/',
+    category: 'Core Vocabulary',
+    arabicMeaning: 'المعرفة الحقيقية هي مصدر القوة والتفوق',
+    usageNote: 'Note: "Knowledge" is an uncountable noun taking a singular verb',
   },
 ];
 
@@ -172,7 +185,11 @@ export default function PlatformLaunchIntro() {
       });
     }
 
-    const handleFirstGesture = () => {
+    const handleFirstGesture = (ev?: Event) => {
+      if (ev instanceof KeyboardEvent && ev.key === 'Escape') {
+        dismissIntro();
+        return;
+      }
       if (mutedRef.current || soundPlayedRef.current) return;
       if (phaseRef.current === 'done') return;
       triggerChimeOnce(true);
@@ -470,14 +487,18 @@ export default function PlatformLaunchIntro() {
               transition={{ duration: 0.4, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
               className="w-full max-w-lg grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1"
             >
-              {CURRICULUM_NODES.map((node) => {
+              {CURRICULUM_NODES.map((node, idx) => {
                 const reached = progress >= node.threshold;
+                const nextThreshold = CURRICULUM_NODES[idx + 1]?.threshold ?? 101;
+                const isActiveNode = reached && progress < nextThreshold;
                 return (
                   <div
                     key={node.id}
                     className={`flex flex-col items-center gap-1 pb-2 border-b-2 transition-colors duration-300 ${
-                      reached
-                        ? 'border-emerald-500 text-slate-900 dark:text-white'
+                      isActiveNode
+                        ? 'border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                        : reached
+                        ? 'border-emerald-500/70 text-slate-900 dark:text-white'
                         : 'border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
                     }`}
                   >
@@ -527,6 +548,13 @@ export default function PlatformLaunchIntro() {
 
               <p className="text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300 pt-0.5">
                 {activeSpotlight.arabicMeaning}
+              </p>
+
+              <p
+                dir="ltr"
+                className="text-[11px] font-medium text-emerald-700/85 dark:text-emerald-400/85 border-t border-slate-100 dark:border-slate-800/80 pt-2"
+              >
+                {activeSpotlight.usageNote}
               </p>
             </motion.div>
 
