@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useSyncExternalStore, useState, useEffect } from 'react';
 import { UserProfile } from '@/lib/types';
+import { clearAllClientCache } from '@/lib/clientCache';
 
 interface AuthContextType {
   currentUser: UserProfile | null;
@@ -152,6 +153,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       document.cookie = 'mr_student_phone=; path=/; max-age=0; SameSite=Lax';
     } catch {}
     notifyAuth();
+    clearAllClientCache();
     import('@/app/actions/studentActions')
       .then((m) => m.logoutServerAction())
       .catch(() => {});
@@ -235,6 +237,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             document.cookie = `mr_radwan_user=${encodeURIComponent(JSON.stringify(userToStore))}; path=/; max-age=31536000; SameSite=Lax`;
           } catch {}
           notifyAuth();
+          clearAllClientCache();
 
           if (res.user.role === 'student') {
             try {

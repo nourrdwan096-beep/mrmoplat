@@ -20,15 +20,18 @@ import {
 } from 'lucide-react';
 import {
   fetchCourseCodes,
+  getCachedCourseCodesSnapshot,
   generateCourseCodes,
   ActivationCodeData
 } from '@/lib/teacherService';
-import { fetchAllCourses, CourseData } from '@/lib/academicService';
+import { fetchAllCourses, getCachedCoursesSnapshot, CourseData } from '@/lib/academicService';
 
 export default function TeacherRevenuePage() {
-  const [codes, setCodes] = useState<ActivationCodeData[]>([]);
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedCodes = getCachedCourseCodesSnapshot();
+  const cachedCourses = getCachedCoursesSnapshot();
+  const [codes, setCodes] = useState<ActivationCodeData[]>(() => cachedCodes || []);
+  const [courses, setCourses] = useState<CourseData[]>(() => cachedCourses || []);
+  const [loading, setLoading] = useState(() => !(cachedCodes && cachedCourses));
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedCourseFilter, setSelectedCourseFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -36,7 +39,7 @@ export default function TeacherRevenuePage() {
   const [successMsg, setSuccessMsg] = useState('');
 
   // Generate Form
-  const [selectedCourseId, setSelectedCourseId] = useState('');
+  const [selectedCourseId, setSelectedCourseId] = useState(() => cachedCourses?.[0]?.id || '');
   const [codesCount, setCodesCount] = useState(10);
   const [batchName, setBatchName] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);

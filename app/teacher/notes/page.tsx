@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   fetchTeacherNotes,
+  getCachedTeacherNotesSnapshot,
   createTeacherNote,
   toggleTeacherNoteComplete,
   deleteTeacherNote,
@@ -30,8 +31,9 @@ import RichTextEditor from '@/components/RichTextEditor';
 import RichContentViewer from '@/components/RichContentViewer';
 
 export default function TeacherNotesPage() {
-  const [notes, setNotes] = useState<TeacherNoteData[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedNotes = getCachedTeacherNotesSnapshot();
+  const [notes, setNotes] = useState<TeacherNoteData[]>(() => cachedNotes || []);
+  const [loading, setLoading] = useState(() => !cachedNotes);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [filterType, setFilterType] = useState<'all' | 'schedule' | 'lecture' | 'note'>('all');
 

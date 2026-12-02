@@ -3,13 +3,22 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ShieldAlert, ArrowRight } from 'lucide-react';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import AnnouncementFormClient from '@/components/shared/AnnouncementFormClient';
 import { useAuth } from '@/context/AuthContext';
 
 export default function AssistantCreateAnnouncementPage() {
   const { currentRole } = useAuth();
-  const [status, setStatus] = useState<'loading' | 'allowed' | 'denied'>('loading');
+  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const initialStatus: 'loading' | 'allowed' | 'denied' = isTeacherOverride
+    ? 'allowed'
+    : cachedAssistant
+    ? cachedAssistant.success && cachedAssistant.data?.permissions?.canPublishAnnouncements
+      ? 'allowed'
+      : 'denied'
+    : 'loading';
+  const [status, setStatus] = useState<'loading' | 'allowed' | 'denied'>(initialStatus);
 
   useEffect(() => {
     let active = true;
@@ -18,7 +27,7 @@ export default function AssistantCreateAnnouncementPage() {
         if (active) setStatus('allowed');
         return;
       }
-      const res = await fetchMyAssistantProfileServerAction();
+      const res = await fetchMyAssistantProfileCached();
       if (!active) return;
       if (res.success && res.data?.permissions?.canPublishAnnouncements) {
         setStatus('allowed');

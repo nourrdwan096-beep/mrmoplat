@@ -1,10 +1,14 @@
 import { supabase } from './supabaseClient';
+import { cachedFetch, getCachedValue, setCachedValue, invalidateCache } from './clientCache';
 import { 
   proxyUpsert, 
   proxyInsert, 
   proxyUpdate, 
   proxyDelete,
   fetchCoursesServer,
+  fetchCourseByIdServer,
+  resolveItemCourseServer,
+  fetchCourseCurriculumServer,
   saveCourseServer,
   deleteCourseServer,
   fetchUnitsServer,
@@ -52,53 +56,59 @@ export interface AnnouncementData {
   studentScore?: string;
 }
 
-export async function fetchAnnouncements(): Promise<AnnouncementData[]> {
-  try {
-    const { data, error } = await supabase
-      .from('announcements')
-      .select('*')
-      .eq('is_published', true)
-      .order('created_at', { ascending: false });
+export async function fetchAnnouncements(forceRefresh = false): Promise<AnnouncementData[]> {
+  return cachedFetch(
+    'academic:announcements',
+    async () => {
+      try {
+        const { data, error } = await supabase
+          .from('announcements')
+          .select('*')
+          .eq('is_published', true)
+          .order('created_at', { ascending: false });
 
-    if (error) throw error;
-    if (!data) return [];
+        if (error) throw error;
+        if (!data) return [];
 
-    return data.map((d: any) => {
-      let announcementType: 'general' | 'top_student' = 'general';
-      let studentName = '';
-      let studentScore = '';
-      let displayContent = d.content || '';
+        return data.map((d: any) => {
+          let announcementType: 'general' | 'top_student' = 'general';
+          let studentName = '';
+          let studentScore = '';
+          let displayContent = d.content || '';
 
-      if (typeof displayContent === 'string' && displayContent.startsWith('{"type":"top_student"')) {
-        try {
-          const parsed = JSON.parse(displayContent);
-          announcementType = 'top_student';
-          studentName = parsed.studentName || '';
-          studentScore = parsed.studentScore || '';
-          displayContent = parsed.message || '';
-        } catch {
-          // fallback
-        }
+          if (typeof displayContent === 'string' && displayContent.startsWith('{"type":"top_student"')) {
+            try {
+              const parsed = JSON.parse(displayContent);
+              announcementType = 'top_student';
+              studentName = parsed.studentName || '';
+              studentScore = parsed.studentScore || '';
+              displayContent = parsed.message || '';
+            } catch {
+              // fallback
+            }
+          }
+
+          return {
+            id: d.id,
+            title: d.title,
+            content: displayContent,
+            imageUrl: d.image_url,
+            targetStage: d.target_stage,
+            targetGrade: d.target_grade,
+            isPublished: d.is_published,
+            createdAt: d.created_at,
+            announcementType,
+            studentName,
+            studentScore,
+          };
+        });
+      } catch (err) {
+        console.error('Error fetching announcements:', err);
+        return [];
       }
-
-      return {
-        id: d.id,
-        title: d.title,
-        content: displayContent,
-        imageUrl: d.image_url,
-        targetStage: d.target_stage,
-        targetGrade: d.target_grade,
-        isPublished: d.is_published,
-        createdAt: d.created_at,
-        announcementType,
-        studentName,
-        studentScore,
-      };
-    });
-  } catch (err) {
-    console.error('Error fetching announcements:', err);
-    return [];
-  }
+    },
+    { ttlMs: 45_000, forceRefresh }
+  );
 }
 
 export interface CourseData {
@@ -384,36 +394,183 @@ function setLocal<T>(key: string, val: T): void {
 }
 
 // ==========================================
-// COURSES CRUD
+// COURSES CRUD & SYNCHRONOUS CACHE SNAPSHOTS
 // ==========================================
-export async function fetchAllCourses(): Promise<CourseData[]> {
-  try {
-    const remoteCourses = await fetchCoursesServer();
-    if (remoteCourses && Array.isArray(remoteCourses)) {
-      // Overwrite local storage completely to ensure deleted items on server are removed locally
-      setLocal(STORAGE_KEYS.COURSES, remoteCourses);
-      return remoteCourses;
-    }
-  } catch (err) {
-    console.warn('fetchAllCourses server action error, fallback to local storage:', err);
-  }
-  return getLocal<CourseData[]>(STORAGE_KEYS.COURSES, []);
+export interface CourseCurriculumPayload {
+  course: CourseData | null;
+  units: UnitData[];
+  itemsByUnit: Record<string, UnitItemData[]>;
 }
 
-export async function getCourseById(courseId: string): Promise<CourseData | null> {
-  try {
-    const remoteCourses = await fetchCoursesServer();
-    if (remoteCourses && Array.isArray(remoteCourses)) {
-      setLocal(STORAGE_KEYS.COURSES, remoteCourses);
-      const foundRemote = remoteCourses.find((c: any) => c.id === courseId);
-      return foundRemote || null;
+export function getCachedCoursesSnapshot(): CourseData[] | undefined {
+  return getCachedValue<CourseData[]>('academic:courses', true);
+}
+
+export function getCachedCourseCurriculumSnapshot(courseId: string): CourseCurriculumPayload | undefined {
+  if (!courseId) return undefined;
+  return getCachedValue<CourseCurriculumPayload>(`academic:curriculum:${courseId}`, true);
+}
+
+export function getCachedEnrolledCourseIdsSnapshot(studentId: string): string[] | undefined {
+  if (!studentId) return undefined;
+  return getCachedValue<string[]>(`academic:enrollments:${studentId}`, true);
+}
+
+export function getCachedStudentProgressSnapshot(
+  studentId: string,
+  courseId: string
+): Record<string, StudentItemProgressData> | undefined {
+  if (!studentId || !courseId) return undefined;
+  return getCachedValue<Record<string, StudentItemProgressData>>(
+    `academic:progress:${studentId}:${courseId}`,
+    true
+  );
+}
+
+export async function fetchAllCourses(forceRefresh = false): Promise<CourseData[]> {
+  return cachedFetch(
+    'academic:courses',
+    async () => {
+      try {
+        const remoteCourses = await fetchCoursesServer();
+        if (remoteCourses && Array.isArray(remoteCourses)) {
+          setLocal(STORAGE_KEYS.COURSES, remoteCourses);
+          return remoteCourses;
+        }
+      } catch (err) {
+        console.warn('fetchAllCourses server action error, fallback to local storage:', err);
+      }
+      return getLocal<CourseData[]>(STORAGE_KEYS.COURSES, []);
+    },
+    { ttlMs: 45_000, forceRefresh }
+  );
+}
+
+export async function getCourseById(courseId: string, forceRefresh = false): Promise<CourseData | null> {
+  if (!courseId) return null;
+
+  if (!forceRefresh) {
+    const coursesHit = getCachedValue<CourseData[]>('academic:courses', false);
+    if (coursesHit) {
+      const found = coursesHit.find((c) => c.id === courseId);
+      if (found) return found;
     }
-  } catch (err) {
-    console.warn('getCourseById error, fallback to local:', err);
   }
 
-  const localCourses = getLocal<CourseData[]>(STORAGE_KEYS.COURSES, []);
-  return localCourses.find(c => c.id === courseId) || null;
+  return cachedFetch(
+    `academic:course:${courseId}`,
+    async () => {
+      try {
+        const remote = await fetchCourseByIdServer(courseId);
+        if (remote) {
+          const existing = getLocal<CourseData[]>(STORAGE_KEYS.COURSES, []);
+          const idx = existing.findIndex((c) => c.id === courseId);
+          if (idx >= 0) {
+            existing[idx] = remote;
+          } else {
+            existing.unshift(remote);
+          }
+          setLocal(STORAGE_KEYS.COURSES, existing);
+          return remote;
+        }
+      } catch (err) {
+        console.warn('getCourseById error, fallback to local:', err);
+      }
+
+      const localCourses = getLocal<CourseData[]>(STORAGE_KEYS.COURSES, []);
+      return localCourses.find((c) => c.id === courseId) || null;
+    },
+    { ttlMs: 45_000, forceRefresh }
+  );
+}
+
+export async function resolveItemCourseId(itemId: string): Promise<string | null> {
+  if (!itemId) return null;
+  const cached = getCachedValue<string>(`academic:item-course:${itemId}`, false);
+  if (cached) return cached;
+
+  try {
+    const courseId = await resolveItemCourseServer(itemId);
+    if (courseId) {
+      setCachedValue(`academic:item-course:${itemId}`, courseId, 120_000);
+      return courseId;
+    }
+  } catch (err) {
+    console.warn('resolveItemCourseId error:', err);
+  }
+
+  const localItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
+  return localItems.find((i) => i.id === itemId)?.courseId || null;
+}
+
+export async function fetchCourseCurriculum(
+  courseId: string,
+  forceRefresh = false
+): Promise<CourseCurriculumPayload> {
+  if (!courseId) {
+    return { course: null, units: [], itemsByUnit: {} };
+  }
+
+  return cachedFetch(
+    `academic:curriculum:${courseId}`,
+    async () => {
+      try {
+        const res = await fetchCourseCurriculumServer(courseId);
+        if (res && (res.course || (res.units && res.units.length > 0))) {
+          const units = (res.units || []).slice().sort((a: UnitData, b: UnitData) => a.orderIndex - b.orderIndex);
+          const itemsByUnit: Record<string, UnitItemData[]> = {};
+          const flatItems: UnitItemData[] = [];
+
+          for (const u of units) {
+            const list = (res.itemsByUnit?.[u.id] || [])
+              .slice()
+              .sort((a: UnitItemData, b: UnitItemData) => a.orderIndex - b.orderIndex);
+            itemsByUnit[u.id] = list;
+            flatItems.push(...list);
+            setCachedValue(`academic:items:${u.id}`, list, 45_000);
+          }
+
+          setCachedValue(`academic:units:${courseId}`, units, 45_000);
+          if (res.course) {
+            setCachedValue(`academic:course:${courseId}`, res.course, 45_000);
+          }
+
+          const allUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, []).filter((u) => u.courseId !== courseId);
+          setLocal(STORAGE_KEYS.UNITS, [...allUnits, ...units]);
+
+          const unitIdSet = new Set(units.map((u) => u.id));
+          const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []).filter(
+            (i) => i.courseId !== courseId && !unitIdSet.has(i.unitId)
+          );
+          setLocal(STORAGE_KEYS.ITEMS, [...allItems, ...flatItems]);
+
+          return {
+            course: res.course,
+            units,
+            itemsByUnit,
+          };
+        }
+      } catch (err) {
+        console.warn('fetchCourseCurriculumServer error, fallback to local:', err);
+      }
+
+      const localCourses = getLocal<CourseData[]>(STORAGE_KEYS.COURSES, []);
+      const localCourse = localCourses.find((c) => c.id === courseId) || null;
+      const localUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, [])
+        .filter((u) => u.courseId === courseId)
+        .sort((a, b) => a.orderIndex - b.orderIndex);
+      const localItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
+      const itemsByUnit: Record<string, UnitItemData[]> = {};
+      for (const u of localUnits) {
+        itemsByUnit[u.id] = localItems
+          .filter((i) => i.unitId === u.id)
+          .sort((a, b) => a.orderIndex - b.orderIndex);
+      }
+
+      return { course: localCourse, units: localUnits, itemsByUnit };
+    },
+    { ttlMs: 45_000, forceRefresh }
+  );
 }
 
 export async function saveCourse(course: Omit<CourseData, 'id' | 'createdAt'> & { id?: string }): Promise<CourseData> {
@@ -458,6 +615,9 @@ export async function saveCourse(course: Omit<CourseData, 'id' | 'createdAt'> & 
     existing.unshift(newCourse);
   }
   setLocal(STORAGE_KEYS.COURSES, existing);
+  invalidateCache('academic:courses');
+  invalidateCache(`academic:course:${newCourse.id}`);
+  invalidateCache(`academic:curriculum:${newCourse.id}`);
 
   return newCourse;
 }
@@ -479,6 +639,11 @@ export async function removeCourse(courseId: string): Promise<boolean> {
 
   const items = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
   setLocal(STORAGE_KEYS.ITEMS, items.filter(i => !unitIdsToRemove.includes(i.unitId)));
+
+  invalidateCache('academic:courses');
+  invalidateCache(`academic:course:${courseId}`);
+  invalidateCache(`academic:curriculum:${courseId}`);
+  invalidateCache(`academic:units:${courseId}`);
 
   return true;
 }
@@ -579,23 +744,29 @@ export async function duplicateCourse(
 // ==========================================
 // UNITS CRUD
 // ==========================================
-export async function fetchUnitsByCourse(courseId: string): Promise<UnitData[]> {
-  try {
-    const remoteUnits = await fetchUnitsServer(courseId);
-    if (remoteUnits && Array.isArray(remoteUnits) && remoteUnits.length > 0) {
-      const allUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, []);
-      const otherCoursesUnits = allUnits.filter(u => u.courseId !== courseId);
-      const combined = [...otherCoursesUnits, ...remoteUnits];
-      setLocal(STORAGE_KEYS.UNITS, combined);
-      return remoteUnits.sort((a, b) => a.orderIndex - b.orderIndex);
-    }
-  } catch (err) {
-    console.warn('fetchUnitsServer error, fallback to local storage:', err);
-  }
+export async function fetchUnitsByCourse(courseId: string, forceRefresh = false): Promise<UnitData[]> {
+  return cachedFetch(
+    `academic:units:${courseId}`,
+    async () => {
+      try {
+        const remoteUnits = await fetchUnitsServer(courseId);
+        if (remoteUnits && Array.isArray(remoteUnits) && remoteUnits.length > 0) {
+          const allUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, []);
+          const otherCoursesUnits = allUnits.filter(u => u.courseId !== courseId);
+          const combined = [...otherCoursesUnits, ...remoteUnits];
+          setLocal(STORAGE_KEYS.UNITS, combined);
+          return remoteUnits.sort((a, b) => a.orderIndex - b.orderIndex);
+        }
+      } catch (err) {
+        console.warn('fetchUnitsServer error, fallback to local storage:', err);
+      }
 
-  const allUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, []);
-  const localUnits = allUnits.filter(u => u.courseId === courseId);
-  return localUnits.sort((a, b) => a.orderIndex - b.orderIndex);
+      const allUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, []);
+      const localUnits = allUnits.filter(u => u.courseId === courseId);
+      return localUnits.sort((a, b) => a.orderIndex - b.orderIndex);
+    },
+    { ttlMs: 45_000, forceRefresh }
+  );
 }
 
 export async function saveUnit(unit: Omit<UnitData, 'id' | 'createdAt'> & { id?: string }): Promise<UnitData> {
@@ -626,6 +797,8 @@ export async function saveUnit(unit: Omit<UnitData, 'id' | 'createdAt'> & { id?:
     allUnits.push(newUnit);
   }
   setLocal(STORAGE_KEYS.UNITS, allUnits);
+  invalidateCache(`academic:units:${newUnit.courseId}`);
+  invalidateCache(`academic:curriculum:${newUnit.courseId}`);
 
   return newUnit;
 }
@@ -638,10 +811,20 @@ export async function removeUnit(unitId: string): Promise<boolean> {
   }
 
   const allUnits = getLocal<UnitData[]>(STORAGE_KEYS.UNITS, []);
+  const removedUnit = allUnits.find((u) => u.id === unitId);
   setLocal(STORAGE_KEYS.UNITS, allUnits.filter(u => u.id !== unitId));
 
   const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
   setLocal(STORAGE_KEYS.ITEMS, allItems.filter(i => i.unitId !== unitId));
+
+  if (removedUnit?.courseId) {
+    invalidateCache(`academic:units:${removedUnit.courseId}`);
+    invalidateCache(`academic:curriculum:${removedUnit.courseId}`);
+  } else {
+    invalidateCache('academic:curriculum:');
+    invalidateCache('academic:units:');
+  }
+  invalidateCache(`academic:items:${unitId}`);
 
   return true;
 }
@@ -649,23 +832,29 @@ export async function removeUnit(unitId: string): Promise<boolean> {
 // ==========================================
 // UNIT ITEMS (Lessons, Homework, Exams, Sheets) CRUD
 // ==========================================
-export async function fetchItemsByUnit(unitId: string): Promise<UnitItemData[]> {
-  try {
-    const remoteItems = await fetchItemsServer(unitId);
-    if (remoteItems && Array.isArray(remoteItems) && remoteItems.length > 0) {
-      const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
-      const otherUnitsItems = allItems.filter(i => i.unitId !== unitId);
-      const combined = [...otherUnitsItems, ...remoteItems];
-      setLocal(STORAGE_KEYS.ITEMS, combined);
-      return remoteItems.sort((a, b) => a.orderIndex - b.orderIndex);
-    }
-  } catch (err) {
-    console.warn('fetchItemsServer error, fallback to local storage:', err);
-  }
+export async function fetchItemsByUnit(unitId: string, forceRefresh = false): Promise<UnitItemData[]> {
+  return cachedFetch(
+    `academic:items:${unitId}`,
+    async () => {
+      try {
+        const remoteItems = await fetchItemsServer(unitId);
+        if (remoteItems && Array.isArray(remoteItems) && remoteItems.length > 0) {
+          const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
+          const otherUnitsItems = allItems.filter(i => i.unitId !== unitId);
+          const combined = [...otherUnitsItems, ...remoteItems];
+          setLocal(STORAGE_KEYS.ITEMS, combined);
+          return remoteItems.sort((a, b) => a.orderIndex - b.orderIndex);
+        }
+      } catch (err) {
+        console.warn('fetchItemsServer error, fallback to local storage:', err);
+      }
 
-  const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
-  const localItems = allItems.filter(i => i.unitId === unitId);
-  return localItems.sort((a, b) => a.orderIndex - b.orderIndex);
+      const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
+      const localItems = allItems.filter(i => i.unitId === unitId);
+      return localItems.sort((a, b) => a.orderIndex - b.orderIndex);
+    },
+    { ttlMs: 45_000, forceRefresh }
+  );
 }
 
 export async function saveUnitItem(item: Omit<UnitItemData, 'id' | 'createdAt'> & { id?: string }): Promise<UnitItemData> {
@@ -718,6 +907,8 @@ export async function saveUnitItem(item: Omit<UnitItemData, 'id' | 'createdAt'> 
     allItems.push(newItem);
   }
   setLocal(STORAGE_KEYS.ITEMS, allItems);
+  invalidateCache(`academic:items:${newItem.unitId}`);
+  invalidateCache(`academic:curriculum:${newItem.courseId}`);
 
   return newItem;
 }
@@ -738,6 +929,7 @@ export async function updateItemDuration(itemId: string, durationMinutes: number
   } catch (err) {
     console.warn('Supabase updateItemDuration error:', err);
   }
+  invalidateCache('academic:curriculum:');
 }
 
 export async function updateItemMetadata(
@@ -816,12 +1008,15 @@ export async function updateItemMetadata(
         updatedAll.push(formattedItem);
       }
       setLocal(STORAGE_KEYS.ITEMS, updatedAll);
+      invalidateCache(`academic:items:${formattedItem.unitId}`);
+      invalidateCache(`academic:curriculum:${formattedItem.courseId}`);
       return formattedItem;
     }
   } catch (err) {
     console.warn('updateItemMetadataServer error:', err);
   }
 
+  invalidateCache('academic:curriculum:');
   return target || null;
 }
 
@@ -833,10 +1028,22 @@ export async function removeUnitItem(itemId: string): Promise<boolean> {
   }
 
   const allItems = getLocal<UnitItemData[]>(STORAGE_KEYS.ITEMS, []);
+  const target = allItems.find((i) => i.id === itemId);
   setLocal(STORAGE_KEYS.ITEMS, allItems.filter(i => i.id !== itemId));
 
   const allQuestions = getLocal<QuestionData[]>(STORAGE_KEYS.QUESTIONS, []);
   setLocal(STORAGE_KEYS.QUESTIONS, allQuestions.filter(q => q.itemId !== itemId));
+
+  if (target?.courseId) {
+    invalidateCache(`academic:curriculum:${target.courseId}`);
+  } else {
+    invalidateCache('academic:curriculum:');
+  }
+  if (target?.unitId) {
+    invalidateCache(`academic:items:${target.unitId}`);
+  } else {
+    invalidateCache('academic:items:');
+  }
 
   return true;
 }
@@ -927,7 +1134,9 @@ export async function submitStudentExamAnswers(payload: {
   timeSpentSeconds?: number;
   isSecurityTerminated?: boolean;
 }) {
-  return await submitAndGradeExamServer(payload);
+  const res = await submitAndGradeExamServer(payload);
+  invalidateCache(`academic:progress:${payload.studentId}:${payload.courseId}`);
+  return res;
 }
 
 // Interactive check for individual homework questions
@@ -999,6 +1208,8 @@ export async function convertOrCloneAssessment(payload: {
       itemsList.push(res.item);
     }
     setLocal(STORAGE_KEYS.ITEMS, itemsList);
+    invalidateCache('academic:curriculum:');
+    invalidateCache('academic:items:');
   }
   return res;
 }
@@ -1025,6 +1236,8 @@ export async function copyItemToTargetCourse(
   if (!itemsList.some((i) => i.id === res.item.id)) {
     setLocal(STORAGE_KEYS.ITEMS, [...itemsList, res.item]);
   }
+  invalidateCache(`academic:curriculum:${targetCourseId}`);
+  invalidateCache(`academic:items:${targetUnitId}`);
 
   return res.item;
 }
@@ -1352,43 +1565,54 @@ export interface StudentItemProgressData {
   certificateCode?: string;
 }
 
-export async function fetchStudentProgress(studentId: string, courseId: string): Promise<Record<string, StudentItemProgressData>> {
+export async function fetchStudentProgress(
+  studentId: string,
+  courseId: string,
+  forceRefresh = false
+): Promise<Record<string, StudentItemProgressData>> {
   const map: Record<string, StudentItemProgressData> = {};
   if (!studentId || !courseId) return map;
 
-  const storageKey = `mr_radwan_progress_${studentId}_${courseId}`;
+  return cachedFetch(
+    `academic:progress:${studentId}:${courseId}`,
+    async () => {
+      const storageKey = `mr_radwan_progress_${studentId}_${courseId}`;
+      const localMap: Record<string, StudentItemProgressData> = {};
 
-  try {
-    const remoteData = await fetchStudentProgressServer(studentId, courseId);
+      try {
+        const remoteData = await fetchStudentProgressServer(studentId, courseId);
 
-    if (Array.isArray(remoteData)) {
-      remoteData.forEach((row: any) => {
-        map[row.item_id] = {
-          id: row.id,
-          studentId: row.student_id,
-          courseId: row.course_id,
-          itemId: row.item_id,
-          status: row.status,
-          attemptsCount: row.attempts_count || 0,
-          highestScore: Number(row.highest_score || 0),
-          lastScore: Number(row.last_score || 0),
-          isPassed: row.is_passed ?? false,
-          studentAnswers: row.student_answers,
-          completedAt: row.completed_at,
-          updatedAt: row.updated_at,
-          certificateCode: row.certificate_code || undefined,
-        };
-      });
-      setLocal(storageKey, Object.values(map));
-      return map;
-    }
-  } catch (err) {
-    console.warn('fetchStudentProgress error:', err);
-  }
+        if (Array.isArray(remoteData)) {
+          remoteData.forEach((row: any) => {
+            localMap[row.item_id] = {
+              id: row.id,
+              studentId: row.student_id,
+              courseId: row.course_id,
+              itemId: row.item_id,
+              status: row.status,
+              attemptsCount: row.attempts_count || 0,
+              highestScore: Number(row.highest_score || 0),
+              lastScore: Number(row.last_score || 0),
+              isPassed: row.is_passed ?? false,
+              studentAnswers: row.student_answers,
+              completedAt: row.completed_at,
+              updatedAt: row.updated_at,
+              certificateCode: row.certificate_code || undefined,
+            };
+          });
+          setLocal(storageKey, Object.values(localMap));
+          return localMap;
+        }
+      } catch (err) {
+        console.warn('fetchStudentProgress error:', err);
+      }
 
-  const localList = getLocal<StudentItemProgressData[]>(storageKey, []);
-  localList.forEach(p => { map[p.itemId] = p; });
-  return map;
+      const localList = getLocal<StudentItemProgressData[]>(storageKey, []);
+      localList.forEach(p => { localMap[p.itemId] = p; });
+      return localMap;
+    },
+    { ttlMs: 20_000, forceRefresh }
+  );
 }
 
 export async function recordStudentItemProgress(
@@ -1440,6 +1664,7 @@ export async function recordStudentItemProgress(
     }
     existingMap[itemId] = updated;
     setLocal(storageKey, Object.values(existingMap));
+    setCachedValue(`academic:progress:${studentId}:${courseId}`, { ...existingMap }, 20_000);
     return true;
   } catch (err) {
     console.warn('Supabase recordStudentItemProgress error:', err);
@@ -1463,6 +1688,7 @@ export async function grantStudentExtraAttempts(
     if (resetCompletely) {
       const serverRes = await resetStudentItemProgressServer(studentId, courseId, itemId, teacherNote);
       if (serverRes.success) {
+        invalidateCache(`academic:progress:${studentId}:${courseId}`);
         // Update local cache
         const storageKey = `mr_radwan_progress_${studentId}_${courseId}`;
         const localList = getLocal<StudentItemProgressData[]>(storageKey, []);
@@ -1498,6 +1724,7 @@ export async function grantStudentExtraAttempts(
       );
 
       if (serverRes.success) {
+        invalidateCache(`academic:progress:${studentId}:${courseId}`);
         // Update local cache
         const storageKey = `mr_radwan_progress_${studentId}_${courseId}`;
         const localList = getLocal<StudentItemProgressData[]>(storageKey, []);
@@ -1684,15 +1911,25 @@ export function isItemAccessible(
 // COURSE ENROLLED STUDENTS & SUBSCRIPTIONS
 // ==========================================
 export async function fetchCourseEnrolledStudents(courseId: string): Promise<EnrolledStudentData[]> {
-  // 1. Fetch units and unit items for this course to know all exams and homeworks
+  // 1. Fetch curriculum AND enrolled students/progress in parallel (eliminates N+1 loop)
   let courseUnits: UnitData[] = [];
   const courseItems: UnitItemData[] = [];
+  let prefetchedServerData: any = null;
+
   try {
-    courseUnits = await fetchUnitsByCourse(courseId);
+    const [curriculum, serverData] = await Promise.all([
+      fetchCourseCurriculum(courseId),
+      fetchCourseEnrolledStudentsDataServer(courseId).catch((err) => {
+        console.warn('Server fetchCourseEnrolledStudentsDataServer error:', err);
+        return null;
+      }),
+    ]);
+    courseUnits = curriculum.units || [];
     for (const unit of courseUnits) {
-      const uItems = await fetchItemsByUnit(unit.id);
+      const uItems = curriculum.itemsByUnit[unit.id] || [];
       courseItems.push(...uItems);
     }
+    prefetchedServerData = serverData;
   } catch (err) {
     console.warn('Error fetching units/items for enrolled students view:', err);
   }
@@ -1732,8 +1969,8 @@ export async function fetchCourseEnrolledStudents(courseId: string): Promise<Enr
 
   let dbProgressMap = new Map<string, any[]>();
   try {
-    const serverData = await fetchCourseEnrolledStudentsDataServer(courseId);
-    if (serverData.success) {
+    const serverData = prefetchedServerData;
+    if (serverData?.success) {
       if (serverData.enrollments && serverData.enrollments.length > 0) {
         serverData.enrollments.forEach((e: any) => {
           const sId = e.student_id;
@@ -2083,68 +2320,83 @@ export async function fetchCourseEnrolledStudents(courseId: string): Promise<Enr
   });
 }
 
-export async function fetchStudentEnrolledCourseIds(studentId: string, studentEmail?: string): Promise<string[]> {
+export async function fetchStudentEnrolledCourseIds(
+  studentId: string,
+  studentEmail?: string,
+  forceRefresh = false
+): Promise<string[]> {
   if (!studentId) return [];
-  const results: string[] = [];
 
-  // 1. Primary Global Source: Server API querying active enrollments from Supabase
-  try {
-    const res = await fetch(`/api/student/enrollments?studentId=${encodeURIComponent(studentId)}`, {
-      cache: 'no-store'
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.success && Array.isArray(data?.enrolledCourseIds)) {
-        data.enrolledCourseIds.forEach((id: string) => {
-          if (!results.includes(id)) results.push(id);
-        });
-      }
-    }
-  } catch (apiErr) {
-    console.warn("API /api/student/enrollments fetch error:", apiErr);
-  }
+  return cachedFetch(
+    `academic:enrollments:${studentId}`,
+    async () => {
+      const results: string[] = [];
 
-  // 2. Server Action fallback
-  if (results.length === 0) {
-    try {
-      const remoteEnrolledIds = await fetchStudentEnrollmentsServer(studentId);
-      if (remoteEnrolledIds && remoteEnrolledIds.length > 0) {
-        remoteEnrolledIds.forEach(id => {
-          if (!results.includes(id)) results.push(id);
-        });
-      }
-    } catch (err) {
-      console.warn("fetchStudentEnrollmentsServer failed, fallback to local:", err);
-    }
-  }
+      // Run enrollment API + cached courses lookup in parallel
+      const [apiIds, allCourses] = await Promise.all([
+        (async () => {
+          const ids: string[] = [];
+          try {
+            const res = await fetch(`/api/student/enrollments?studentId=${encodeURIComponent(studentId)}`, {
+              cache: 'no-store',
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.success && Array.isArray(data?.enrolledCourseIds)) {
+                data.enrolledCourseIds.forEach((id: string) => {
+                  if (!ids.includes(id)) ids.push(id);
+                });
+              }
+            }
+          } catch (apiErr) {
+            console.warn('API /api/student/enrollments fetch error:', apiErr);
+          }
 
-  const allEnrollments = getLocal<any[]>(STORAGE_KEYS.ENROLLMENTS, []);
-  allEnrollments.forEach(e => {
-    const matchesId = e.studentId === studentId || e.student_id === studentId;
-    const matchesEmail = studentEmail && (e.email === studentEmail || e.studentEmail === studentEmail);
-    if (matchesId || matchesEmail) {
-      const cid = e.courseId || e.course_id || e.id;
-      if (cid && !results.includes(cid)) {
-        results.push(cid);
-      }
-    }
-  });
+          if (ids.length === 0) {
+            try {
+              const remoteEnrolledIds = await fetchStudentEnrollmentsServer(studentId);
+              if (remoteEnrolledIds && remoteEnrolledIds.length > 0) {
+                remoteEnrolledIds.forEach((id) => {
+                  if (!ids.includes(id)) ids.push(id);
+                });
+              }
+            } catch (err) {
+              console.warn('fetchStudentEnrollmentsServer failed, fallback to local:', err);
+            }
+          }
+          return ids;
+        })(),
+        fetchAllCourses().catch(() => [] as CourseData[]),
+      ]);
 
-  // Free courses are available to all registered students without requiring any activation code
-  try {
-    const allCourses = await fetchAllCourses();
-    allCourses.forEach(c => {
-      if (c.isPublished && (c.isFree || (c.price ?? 0) <= 0)) {
-        if (!results.includes(c.id)) {
-          results.push(c.id);
+      apiIds.forEach((id) => {
+        if (!results.includes(id)) results.push(id);
+      });
+
+      const allEnrollments = getLocal<any[]>(STORAGE_KEYS.ENROLLMENTS, []);
+      allEnrollments.forEach((e) => {
+        const matchesId = e.studentId === studentId || e.student_id === studentId;
+        const matchesEmail = studentEmail && (e.email === studentEmail || e.studentEmail === studentEmail);
+        if (matchesId || matchesEmail) {
+          const cid = e.courseId || e.course_id || e.id;
+          if (cid && !results.includes(cid)) {
+            results.push(cid);
+          }
         }
-      }
-    });
-  } catch (err) {
-    console.warn("Auto-including free courses error:", err);
-  }
+      });
 
-  return results;
+      allCourses.forEach((c) => {
+        if (c.isPublished && (c.isFree || (c.price ?? 0) <= 0)) {
+          if (!results.includes(c.id)) {
+            results.push(c.id);
+          }
+        }
+      });
+
+      return results;
+    },
+    { ttlMs: 25_000, forceRefresh }
+  );
 }
 
 export async function isStudentEnrolledInCourse(studentId: string, courseId: string, studentEmail?: string): Promise<boolean> {
@@ -2279,6 +2531,8 @@ export async function enrollStudentInCourse(
       detail: { courseId, studentId }
     }));
   }
+  invalidateCache(`academic:enrollments:${studentId}`);
+  invalidateCache(`academic:curriculum:${courseId}`);
 
   return true;
 }
@@ -2413,6 +2667,10 @@ export async function redeemActivationCodeForStudent(
         window.dispatchEvent(new CustomEvent('mr_radwan_enrollments_updated', {
           detail: { courseId: activatedCourseId, studentId }
         }));
+      }
+      invalidateCache(`academic:enrollments:${studentId}`);
+      if (activatedCourseId) {
+        invalidateCache(`academic:curriculum:${activatedCourseId}`);
       }
 
       return {

@@ -8,14 +8,15 @@ import {
   Copy, Sparkles, AlertCircle, RefreshCw, X, ArrowLeft
 } from 'lucide-react';
 import { 
-  fetchAllCourses, removeCourse, duplicateCourse, CourseData 
+  fetchAllCourses, getCachedCoursesSnapshot, removeCourse, duplicateCourse, CourseData 
 } from '@/lib/academicService';
 import CourseCard from '@/components/CourseCard';
 import DeleteConfirmationModal from '@/components/DeleteConfirmationModal';
 
 export default function TeacherCoursesPage() {
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedCourses = getCachedCoursesSnapshot();
+  const [courses, setCourses] = useState<CourseData[]>(() => cachedCourses || []);
+  const [loading, setLoading] = useState(() => !cachedCourses);
   const [searchQuery, setSearchQuery] = useState('');
   
   // Filters
@@ -37,7 +38,7 @@ export default function TeacherCoursesPage() {
 
   const loadCourses = useCallback(async () => {
     setLoading(true);
-    const data = await fetchAllCourses();
+    const data = await fetchAllCourses(true);
     setCourses(data);
     setLoading(false);
   }, []);

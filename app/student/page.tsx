@@ -2,7 +2,14 @@
 
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchAllCourses, CourseData, fetchStudentEnrolledCourseIds } from '@/lib/academicService';
+import {
+  fetchAllCourses,
+  CourseData,
+  fetchStudentEnrolledCourseIds,
+  fetchAnnouncements as fetchAcademicAnnouncements,
+  getCachedCoursesSnapshot,
+  getCachedEnrolledCourseIdsSnapshot,
+} from '@/lib/academicService';
 import { supabase } from '@/lib/supabaseClient';
 import CourseCard from '@/components/CourseCard';
 import { MindMapDocument } from '@/components/student/mindMapCatalog';
@@ -79,9 +86,16 @@ export default function StudentDashboardPage() {
   const { currentUser } = useAuth();
   const userId = currentUser?.id || '';
 
+  const cachedCourses = getCachedCoursesSnapshot();
+  const cachedEnrolledIds = userId ? getCachedEnrolledCourseIdsSnapshot(userId) : undefined;
+  const initialCourses =
+    cachedCourses && cachedEnrolledIds
+      ? cachedCourses.filter((c) => cachedEnrolledIds.includes(c.id))
+      : [];
+
   const [greeting, setGreeting] = useState('أهلاً بك');
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [courses, setCourses] = useState<CourseData[]>(initialCourses);
+  const [loading, setLoading] = useState(!(cachedCourses && cachedEnrolledIds));
   const [stats, setStats] = useState<StudentStats>({
     completedLectures: 0,
     completedExams: 0,
@@ -198,80 +212,83 @@ export default function StudentDashboardPage() {
     }
   }, [userId]);
 
-  // Load Remote Courses, Real Progress Stats & Announcements
+  // Load Remote Courses, Real Progress Stats & Announcements in parallel
   useEffect(() => {
+    let active = true;
     async function loadDashboardData() {
       if (!userId) return;
       try {
-        setLoading(true);
+        const hasWarmCache = Boolean(getCachedCoursesSnapshot() && getCachedEnrolledCourseIdsSnapshot(userId));
+        if (!hasWarmCache) setLoading(true);
 
-        const enrolledIds = await fetchStudentEnrolledCourseIds(userId, currentUser?.email);
-        const allCourses = await fetchAllCourses();
+        const [enrolledIds, allCourses, progressRes, annsRes] = await Promise.all([
+          fetchStudentEnrolledCourseIds(userId, currentUser?.email),
+          fetchAllCourses(),
+          supabase
+            .from('student_item_progress')
+            .select('id, status, highest_score, is_passed, unit_items(item_type)')
+            .eq('student_id', userId),
+          fetchAcademicAnnouncements().catch(() => []),
+        ]);
+
+        if (!active) return;
+
         const myCourses = allCourses.filter((c) => enrolledIds.includes(c.id));
         setCourses(myCourses);
 
-        try {
-          const { data: progressList } = await supabase
-            .from('student_item_progress')
-            .select('id, status, highest_score, is_passed, unit_items(item_type)')
-            .eq('student_id', userId);
+        const progressList = progressRes?.data;
+        if (progressList && progressList.length > 0) {
+          let lectures = 0;
+          let exams = 0;
+          let totalScores = 0;
+          let scoreCount = 0;
 
-          if (progressList && progressList.length > 0) {
-            let lectures = 0;
-            let exams = 0;
-            let totalScores = 0;
-            let scoreCount = 0;
+          progressList.forEach((p: any) => {
+            const itemType = p.unit_items?.item_type;
+            if (itemType === 'video' && (p.status === 'completed' || p.is_passed)) {
+              lectures++;
+            } else if (
+              (itemType === 'exam' || itemType === 'homework') &&
+              (p.status === 'completed' || p.is_passed || p.highest_score > 0)
+            ) {
+              exams++;
+            }
 
-            progressList.forEach((p: any) => {
-              const itemType = p.unit_items?.item_type;
-              if (itemType === 'video' && (p.status === 'completed' || p.is_passed)) {
-                lectures++;
-              } else if (
-                (itemType === 'exam' || itemType === 'homework') &&
-                (p.status === 'completed' || p.is_passed || p.highest_score > 0)
-              ) {
-                exams++;
-              }
+            if (p.highest_score !== null && p.highest_score !== undefined && Number(p.highest_score) > 0) {
+              totalScores += Number(p.highest_score);
+              scoreCount++;
+            }
+          });
 
-              if (p.highest_score !== null && p.highest_score !== undefined && Number(p.highest_score) > 0) {
-                totalScores += Number(p.highest_score);
-                scoreCount++;
-              }
-            });
-
-            const avg = scoreCount > 0 ? Math.round(totalScores / scoreCount) : 0;
-            setStats({
-              completedLectures: lectures,
-              completedExams: exams,
-              averageScore: avg,
-            });
-          }
-        } catch (progErr) {
-          console.warn('Failed to load item progress:', progErr);
+          const avg = scoreCount > 0 ? Math.round(totalScores / scoreCount) : 0;
+          setStats({
+            completedLectures: lectures,
+            completedExams: exams,
+            averageScore: avg,
+          });
         }
 
-        try {
-          const { data: anns } = await supabase
-            .from('announcements')
-            .select('id, title, content, created_at')
-            .eq('is_published', true)
-            .order('created_at', { ascending: false })
-            .limit(3);
-
-          if (anns) {
-            setAnnouncements(anns);
-          }
-        } catch (annErr) {
-          console.warn('Failed to load announcements:', annErr);
+        if (Array.isArray(annsRes) && annsRes.length > 0) {
+          setAnnouncements(
+            annsRes.slice(0, 3).map((a) => ({
+              id: a.id,
+              title: a.title,
+              content: a.content,
+              created_at: a.createdAt,
+            }))
+          );
         }
       } catch (error) {
         console.error('Error loading dashboard data:', error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
 
     loadDashboardData();
+    return () => {
+      active = false;
+    };
   }, [userId, currentUser?.email]);
 
   const playCompletionAlert = useCallback(() => {

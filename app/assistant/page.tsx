@@ -14,9 +14,9 @@ import {
   Mail,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchSupportTickets, TicketData } from '@/lib/supportService';
-import { fetchAllCourses, CourseData } from '@/lib/academicService';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchSupportTickets, getCachedStaffTicketsSnapshot, TicketData } from '@/lib/supportService';
+import { fetchAllCourses, getCachedCoursesSnapshot, CourseData } from '@/lib/academicService';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   FULL_COURSE_PERMISSIONS,
@@ -31,19 +31,58 @@ import AssistantPermissionsManifest from '@/components/shared/AssistantPermissio
 
 export default function AssistantHomePage() {
   const { currentUser, currentRole } = useAuth();
-  const [tickets, setTickets] = useState<TicketData[]>([]);
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [allCourses, setAllCourses] = useState<CourseData[]>([]);
-  const [perms, setPerms] = useState<AssistantPermissionsConfig | null>(null);
-  const [loading, setLoading] = useState(true);
+  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
+
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedCourses = getCachedCoursesSnapshot();
+  const cachedTickets = getCachedStaffTicketsSnapshot();
+
+  const initialPerms: AssistantPermissionsConfig | null = isTeacherOverride
+    ? {
+        roleTitle: 'صلاحيات المعلم المالك للمنصة',
+        canManageStudents: true,
+        canApproveRegistrations: true,
+        canViewStudentPasswords: false,
+        studentPermissions: { ...FULL_STUDENT_PERMISSIONS },
+        canManageAllCourses: true,
+        assignedCourseIds: [],
+        globalCoursePermissions: { ...FULL_COURSE_PERMISSIONS },
+        coursePermissionsMap: {},
+        canHandleAcademicSupport: true,
+        canHandleTechnicalSupport: true,
+        canReviewHomework: true,
+        canPublishAnnouncements: true,
+        canSendMessages: true,
+      }
+    : cachedAssistant?.success && cachedAssistant.data
+    ? normalizeAssistantPermissions(
+        cachedAssistant.data.permissions as Record<string, any>,
+        cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+      )
+    : null;
+
+  const initialAccessibleCourses =
+    initialPerms && cachedCourses
+      ? cachedCourses.filter(
+          (c) =>
+            canAccessCourse(initialPerms, c.id) &&
+            hasAnyCoursePermission(resolveCoursePermissions(initialPerms, c.id))
+        )
+      : [];
+
+  const [tickets, setTickets] = useState<TicketData[]>(() => cachedTickets || []);
+  const [courses, setCourses] = useState<CourseData[]>(() => initialAccessibleCourses);
+  const [allCourses, setAllCourses] = useState<CourseData[]>(() => cachedCourses || []);
+  const [perms, setPerms] = useState<AssistantPermissionsConfig | null>(initialPerms);
+  const [loading, setLoading] = useState(() => !(initialPerms && cachedCourses));
 
   useEffect(() => {
     let isMounted = true;
 
     async function loadData() {
       try {
-        const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
         let normalizedPerms: AssistantPermissionsConfig;
+        let fetchedCourses: CourseData[];
 
         if (isTeacherOverride) {
           normalizedPerms = {
@@ -62,8 +101,12 @@ export default function AssistantHomePage() {
             canPublishAnnouncements: true,
             canSendMessages: true,
           };
+          fetchedCourses = await fetchAllCourses();
         } else {
-          const res = await fetchMyAssistantProfileServerAction();
+          const [res, coursesRes] = await Promise.all([
+            fetchMyAssistantProfileCached(),
+            fetchAllCourses(),
+          ]);
           normalizedPerms =
             res.success && res.data
               ? normalizeAssistantPermissions(
@@ -71,20 +114,11 @@ export default function AssistantHomePage() {
                   res.data.permissions as Partial<AssistantPermissionsConfig>
                 )
               : normalizeAssistantPermissions(null, null);
+          fetchedCourses = coursesRes;
         }
 
         if (!isMounted) return;
         setPerms(normalizedPerms);
-
-        const hasSupportAccess =
-          normalizedPerms.canHandleAcademicSupport || normalizedPerms.canHandleTechnicalSupport;
-
-        const [fetchedCourses, fetchedTickets] = await Promise.all([
-          fetchAllCourses(),
-          hasSupportAccess ? fetchSupportTickets() : Promise.resolve([]),
-        ]);
-
-        if (!isMounted) return;
         setAllCourses(fetchedCourses || []);
 
         const accessibleCourses = (fetchedCourses || []).filter(
@@ -93,6 +127,12 @@ export default function AssistantHomePage() {
             hasAnyCoursePermission(resolveCoursePermissions(normalizedPerms, c.id))
         );
         setCourses(accessibleCourses);
+
+        const hasSupportAccess =
+          normalizedPerms.canHandleAcademicSupport || normalizedPerms.canHandleTechnicalSupport;
+        const fetchedTickets = hasSupportAccess ? await fetchSupportTickets() : [];
+
+        if (!isMounted) return;
 
         if (hasSupportAccess) {
           const allowedTickets = (fetchedTickets || []).filter((t) => {
@@ -125,7 +165,7 @@ export default function AssistantHomePage() {
     return () => {
       isMounted = false;
     };
-  }, [currentUser, currentRole]);
+  }, [currentRole, isTeacherOverride]);
 
   const hasSupportAccess = Boolean(
     perms && (perms.canHandleAcademicSupport || perms.canHandleTechnicalSupport)

@@ -3,10 +3,11 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { 
-  getCourseById, CourseData, fetchUnitsByCourse, UnitData, 
-  fetchItemsByUnit, UnitItemData, isStudentEnrolledInCourse, 
+  CourseData, UnitData, UnitItemData, isStudentEnrolledInCourse, 
   fetchStudentProgress, StudentItemProgressData, isItemAccessible,
-  redeemActivationCodeForStudent, enrollStudentInCourse
+  redeemActivationCodeForStudent, enrollStudentInCourse,
+  fetchCourseCurriculum, getCachedCourseCurriculumSnapshot,
+  getCachedStudentProgressSnapshot, getCachedEnrolledCourseIdsSnapshot
 } from '@/lib/academicService';
 import { 
   ArrowRight, Video, FileText, CheckCircle, FileCheck, Lock, Play, CreditCard, Ticket, AlertCircle, BookOpen,
@@ -22,18 +23,22 @@ export default function CourseViewClient({ courseId }: { courseId: string }) {
   const router = useRouter();
   const { currentUser } = useAuth();
   
-  const [course, setCourse] = useState<CourseData | null>(null);
+  const cachedCurriculum = getCachedCourseCurriculumSnapshot(courseId);
+  const cachedEnrolledIds = currentUser?.id ? getCachedEnrolledCourseIdsSnapshot(currentUser.id) : undefined;
+  const cachedProgress = currentUser?.id ? getCachedStudentProgressSnapshot(currentUser.id, courseId) : undefined;
+
+  const [course, setCourse] = useState<CourseData | null>(() => cachedCurriculum?.course || null);
   const [imgError, setImgError] = useState(false);
   const fallbackUrl = 'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=800&auto=format&fit=crop&q=80';
   const resolvedCoverImage = useResolvedImageUrl(course?.coverImage);
   const displayCover = (imgError || !resolvedCoverImage || resolvedCoverImage.startsWith('idb://'))
     ? fallbackUrl
     : resolvedCoverImage;
-  const [units, setUnits] = useState<UnitData[]>([]);
-  const [unitItems, setUnitItems] = useState<Record<string, UnitItemData[]>>({});
-  const [isEnrolled, setIsEnrolled] = useState(false);
-  const [progress, setProgress] = useState<Record<string, StudentItemProgressData>>({});
-  const [loading, setLoading] = useState(true);
+  const [units, setUnits] = useState<UnitData[]>(() => cachedCurriculum?.units || []);
+  const [unitItems, setUnitItems] = useState<Record<string, UnitItemData[]>>(() => cachedCurriculum?.itemsByUnit || {});
+  const [isEnrolled, setIsEnrolled] = useState(() => Boolean(cachedEnrolledIds?.includes(courseId)));
+  const [progress, setProgress] = useState<Record<string, StudentItemProgressData>>(() => cachedProgress || {});
+  const [loading, setLoading] = useState(!cachedCurriculum);
   
   const [activationCode, setActivationCode] = useState('');
   const [redeemLoading, setRedeemLoading] = useState(false);
@@ -53,34 +58,28 @@ export default function CourseViewClient({ courseId }: { courseId: string }) {
   const [collapsedUnits, setCollapsedUnits] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
+    let active = true;
     async function loadCourse() {
       if (!currentUser?.id) return;
       try {
-        const c = await getCourseById(courseId);
-        setCourse(c);
-        
-        const enrolled = await isStudentEnrolledInCourse(currentUser.id, courseId);
+        const [curriculum, enrolled, prog] = await Promise.all([
+          fetchCourseCurriculum(courseId),
+          isStudentEnrolledInCourse(currentUser.id, courseId, currentUser.email),
+          fetchStudentProgress(currentUser.id, courseId),
+        ]);
+        if (!active) return;
+
+        setCourse(curriculum.course);
+        setUnits(curriculum.units);
+        setUnitItems(curriculum.itemsByUnit);
         setIsEnrolled(enrolled);
-        
-        const loadedUnits = await fetchUnitsByCourse(courseId);
-        setUnits(loadedUnits.sort((a, b) => a.orderIndex - b.orderIndex));
-        
-        let itemsMap: Record<string, UnitItemData[]> = {};
-        for (const u of loadedUnits) {
-          const items = await fetchItemsByUnit(u.id);
-          itemsMap[u.id] = items.sort((a, b) => a.orderIndex - b.orderIndex);
-        }
-        setUnitItems(itemsMap);
-        
         if (enrolled) {
-          const p = await fetchStudentProgress(currentUser.id, courseId);
-          setProgress(p);
+          setProgress(prog);
         }
-        
       } catch (error) {
         console.error(error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     loadCourse();
@@ -89,7 +88,7 @@ export default function CourseViewClient({ courseId }: { courseId: string }) {
       if (e?.detail?.courseId === courseId || !e?.detail?.courseId) {
         setIsEnrolled(true);
         if (currentUser?.id) {
-          fetchStudentProgress(currentUser.id, courseId).then(p => setProgress(p));
+          fetchStudentProgress(currentUser.id, courseId, true).then(p => setProgress(p));
         }
       }
     };
@@ -97,10 +96,14 @@ export default function CourseViewClient({ courseId }: { courseId: string }) {
     if (typeof window !== 'undefined') {
       window.addEventListener('mr_radwan_enrollments_updated', handleEnrollmentUpdate);
       return () => {
+        active = false;
         window.removeEventListener('mr_radwan_enrollments_updated', handleEnrollmentUpdate);
       };
     }
-  }, [courseId, currentUser?.id]);
+    return () => {
+      active = false;
+    };
+  }, [courseId, currentUser?.id, currentUser?.email]);
 
   // Metric aggregates
   const stats = useMemo(() => {

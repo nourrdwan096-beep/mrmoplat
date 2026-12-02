@@ -36,9 +36,8 @@ import {
   CourseData,
   UnitData,
   UnitItemData,
-  getCourseById,
-  fetchUnitsByCourse,
-  fetchItemsByUnit,
+  fetchCourseCurriculum,
+  getCachedCourseCurriculumSnapshot,
   isStudentEnrolledInCourse,
   enrollStudentInCourse,
   redeemActivationCodeForStudent
@@ -52,16 +51,19 @@ export default function CourseDetailsPage({ params }: { params: Promise<{ id: st
   const router = useRouter();
   const { currentUser } = useAuth();
 
-  const [course, setCourse] = useState<CourseData | null>(null);
+  const cachedCurriculum = getCachedCourseCurriculumSnapshot(courseId);
+  const [course, setCourse] = useState<CourseData | null>(() => cachedCurriculum?.course ?? null);
   const [imgError, setImgError] = useState(false);
   const fallbackUrl = 'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=800&auto=format&fit=crop&q=80';
   const resolvedCoverImage = useResolvedImageUrl(course?.coverImage);
   const displayCover = (imgError || !resolvedCoverImage || resolvedCoverImage.startsWith('idb://'))
     ? fallbackUrl
     : resolvedCoverImage;
-  const [units, setUnits] = useState<UnitData[]>([]);
-  const [unitItems, setUnitItems] = useState<Record<string, UnitItemData[]>>({});
-  const [isLoading, setIsLoading] = useState(true);
+  const [units, setUnits] = useState<UnitData[]>(() => cachedCurriculum?.units ?? []);
+  const [unitItems, setUnitItems] = useState<Record<string, UnitItemData[]>>(
+    () => cachedCurriculum?.itemsByUnit ?? {}
+  );
+  const [isLoading, setIsLoading] = useState(() => !cachedCurriculum?.course);
   const [isEnrolled, setIsEnrolled] = useState(false);
 
   // Enrollment states
@@ -77,32 +79,24 @@ export default function CourseDetailsPage({ params }: { params: Promise<{ id: st
 
     async function loadData() {
       if (!courseId) return;
-      setIsLoading(true);
+      if (!getCachedCourseCurriculumSnapshot(courseId)?.course) {
+        setIsLoading(true);
+      }
 
       try {
-        const fetchedCourse = await getCourseById(courseId);
+        const [curriculum, enrolled] = await Promise.all([
+          fetchCourseCurriculum(courseId),
+          currentUser?.id
+            ? isStudentEnrolledInCourse(currentUser.id, courseId, currentUser.email)
+            : Promise.resolve(false),
+        ]);
         if (!isMounted) return;
-        setCourse(fetchedCourse);
 
-        if (fetchedCourse) {
-          // Check enrollment if student is logged in
-          if (currentUser?.id) {
-            const enrolled = await isStudentEnrolledInCourse(currentUser.id, courseId, currentUser.email);
-            if (isMounted) setIsEnrolled(enrolled);
-          }
-
-          // Fetch units
-          const fetchedUnits = await fetchUnitsByCourse(courseId);
-          if (!isMounted) return;
-          setUnits(fetchedUnits);
-
-          // Fetch items for each unit
-          const itemsMap: Record<string, UnitItemData[]> = {};
-          for (const u of fetchedUnits) {
-            const items = await fetchItemsByUnit(u.id);
-            itemsMap[u.id] = items;
-          }
-          if (isMounted) setUnitItems(itemsMap);
+        setCourse(curriculum.course);
+        setUnits(curriculum.units);
+        setUnitItems(curriculum.itemsByUnit);
+        if (currentUser?.id) {
+          setIsEnrolled(enrolled);
         }
       } catch (err) {
         console.error('Error loading course details:', err);

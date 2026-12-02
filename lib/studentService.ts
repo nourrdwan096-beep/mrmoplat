@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabaseClient';
+import { cachedFetch, getCachedValue, invalidateCache } from '@/lib/clientCache';
 import { 
   fetchStudentsAction, 
   updateStudentStatusAction, 
@@ -20,6 +21,9 @@ import {
 } from '@/app/actions/studentActions';
 
 export type { PasswordResetRequestItem, PasswordResetPurgeCategory };
+
+const STUDENTS_CACHE_KEY = 'students:list';
+const RESET_REQUESTS_CACHE_KEY = 'students:password-reset-requests';
 
 export interface LinkedDeviceAccount {
   id: string;
@@ -51,8 +55,20 @@ export interface StudentProfile {
   linkedDeviceAccounts?: LinkedDeviceAccount[];
 }
 
-export async function fetchStudents(): Promise<StudentProfile[]> {
-  return await fetchStudentsAction();
+export function getCachedStudentsSnapshot(): StudentProfile[] | undefined {
+  return getCachedValue<StudentProfile[]>(STUDENTS_CACHE_KEY, true);
+}
+
+export function getCachedPasswordResetRequestsSnapshot(): PasswordResetRequestItem[] | undefined {
+  return getCachedValue<PasswordResetRequestItem[]>(RESET_REQUESTS_CACHE_KEY, true);
+}
+
+export async function fetchStudents(forceRefresh = false): Promise<StudentProfile[]> {
+  return cachedFetch(
+    STUDENTS_CACHE_KEY,
+    () => fetchStudentsAction(),
+    { ttlMs: 30_000, forceRefresh }
+  );
 }
 
 export async function updateStudentStatus(
@@ -61,15 +77,21 @@ export async function updateStudentStatus(
   otp?: string,
   banReason?: string
 ) {
-  return await updateStudentStatusAction(studentId, status, otp, banReason);
+  const res = await updateStudentStatusAction(studentId, status, otp, banReason);
+  invalidateCache('students:');
+  return res;
 }
 
 export async function deleteStudent(studentId: string) {
-  return await deleteStudentAction(studentId);
+  const res = await deleteStudentAction(studentId);
+  invalidateCache('students:');
+  return res;
 }
 
 export async function resetStudentDeviceLock(studentId: string, courseId?: string) {
-  return await resetStudentDeviceLockAction(studentId, courseId);
+  const res = await resetStudentDeviceLockAction(studentId, courseId);
+  invalidateCache('students:');
+  return res;
 }
 
 export async function fetchStudentDevicesDetails(studentId: string, courseId?: string) {
@@ -86,7 +108,9 @@ export async function createStudentByTeacher(data: {
   educationType: string;
   parentPhone?: string;
 }) {
-  return await createStudentByTeacherAction(data);
+  const res = await createStudentByTeacherAction(data);
+  invalidateCache('students:');
+  return res;
 }
 
 export async function checkDeviceStatus(
@@ -107,40 +131,56 @@ export async function generateStudentOTP(studentId: string): Promise<string | nu
 }
 
 export async function registerStudent(studentData: any) {
-  return await registerStudentAction(studentData);
+  const res = await registerStudentAction(studentData);
+  invalidateCache('students:');
+  return res;
 }
 
-export async function fetchPasswordResetRequests() {
-  return await fetchPasswordResetRequestsAction();
+export async function fetchPasswordResetRequests(forceRefresh = false) {
+  return cachedFetch(
+    RESET_REQUESTS_CACHE_KEY,
+    () => fetchPasswordResetRequestsAction(),
+    { ttlMs: 20_000, forceRefresh }
+  );
 }
 
 export async function authorizeStudentPasswordResetByTeacher(studentId: string, requestId?: string) {
-  return await authorizeStudentPasswordResetByTeacherAction(studentId, requestId);
+  const res = await authorizeStudentPasswordResetByTeacherAction(studentId, requestId);
+  invalidateCache(RESET_REQUESTS_CACHE_KEY);
+  return res;
 }
 
 export async function revokePasswordResetByTeacher(requestId: string, studentId: string, reason?: string) {
-  return await revokePasswordResetByTeacherAction(requestId, studentId, reason);
+  const res = await revokePasswordResetByTeacherAction(requestId, studentId, reason);
+  invalidateCache(RESET_REQUESTS_CACHE_KEY);
+  return res;
 }
 
 export async function bulkAuthorizePasswordResetByTeacher(
   targets: Array<{ studentId: string; requestId?: string }>
 ) {
-  return await bulkAuthorizePasswordResetByTeacherAction(targets);
+  const res = await bulkAuthorizePasswordResetByTeacherAction(targets);
+  invalidateCache(RESET_REQUESTS_CACHE_KEY);
+  return res;
 }
 
 export async function bulkRevokePasswordResetByTeacher(
   targets: Array<{ studentId: string; requestId: string }>,
   reason?: string
 ) {
-  return await bulkRevokePasswordResetByTeacherAction(targets, reason);
+  const res = await bulkRevokePasswordResetByTeacherAction(targets, reason);
+  invalidateCache(RESET_REQUESTS_CACHE_KEY);
+  return res;
 }
 
 export async function deletePasswordResetRequests(rowIds: string[]) {
-  return await deletePasswordResetRequestsAction(rowIds);
+  const res = await deletePasswordResetRequestsAction(rowIds);
+  invalidateCache(RESET_REQUESTS_CACHE_KEY);
+  return res;
 }
 
 export async function purgePasswordResetRequestsByCategory(category: PasswordResetPurgeCategory) {
-  return await purgePasswordResetRequestsByCategoryAction(category);
+  const res = await purgePasswordResetRequestsByCategoryAction(category);
+  invalidateCache(RESET_REQUESTS_CACHE_KEY);
+  return res;
 }
-
-

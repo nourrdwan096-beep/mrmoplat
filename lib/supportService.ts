@@ -1,4 +1,5 @@
 import { fetchAssistants } from './teacherService';
+import { cachedFetch, getCachedValue, invalidateCache } from './clientCache';
 import {
   buildTicketCourseContext,
   parseSupportAttachments,
@@ -170,37 +171,53 @@ function hydrateTicket(ticket: SupportTicket): SupportTicket {
   };
 }
 
+export function getCachedStudentTicketsSnapshot(studentId: string): SupportTicket[] | undefined {
+  if (!studentId) return undefined;
+  return getCachedValue<SupportTicket[]>(`support:student:${studentId}`, true);
+}
+
+export function getCachedStaffTicketsSnapshot(userId = '', role = 'teacher'): SupportTicket[] | undefined {
+  return getCachedValue<SupportTicket[]>(`support:staff:${role}:${userId}`, true);
+}
+
 /**
  * Fetch all tickets for a specific student
  */
-export async function getStudentTickets(studentId: string): Promise<SupportTicket[]> {
-  try {
-    const res = await fetch(`/api/support/tickets?studentId=${encodeURIComponent(studentId)}`, {
-      cache: 'no-store',
-    });
+export async function getStudentTickets(studentId: string, forceRefresh = false): Promise<SupportTicket[]> {
+  if (!studentId) return [];
+  return cachedFetch(
+    `support:student:${studentId}`,
+    async () => {
+      try {
+        const res = await fetch(`/api/support/tickets?studentId=${encodeURIComponent(studentId)}`, {
+          cache: 'no-store',
+        });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.tickets)) {
-        const hydrated = data.tickets.map(hydrateTicket);
-        saveLocalTickets(hydrated);
-        return hydrated;
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success && Array.isArray(data.tickets)) {
+            const hydrated = data.tickets.map(hydrateTicket);
+            saveLocalTickets(hydrated);
+            return hydrated;
+          }
+        }
+      } catch (err) {
+        console.warn('getStudentTickets API error, using local fallback:', err);
       }
-    }
-  } catch (err) {
-    console.warn('getStudentTickets API error, using local fallback:', err);
-  }
 
-  const local = getLocalTickets().filter(
-    (t) => t.student_id === studentId || t.studentId === studentId
+      const local = getLocalTickets().filter(
+        (t) => t.student_id === studentId || t.studentId === studentId
+      );
+      return local
+        .map(hydrateTicket)
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt || b.created_at || 0).getTime() -
+            new Date(a.createdAt || a.created_at || 0).getTime()
+        );
+    },
+    { ttlMs: 15_000, forceRefresh }
   );
-  return local
-    .map(hydrateTicket)
-    .sort(
-      (a, b) =>
-        new Date(b.createdAt || b.created_at || 0).getTime() -
-        new Date(a.createdAt || a.created_at || 0).getTime()
-    );
 }
 
 /**
@@ -209,72 +226,81 @@ export async function getStudentTickets(studentId: string): Promise<SupportTicke
 export async function getStaffTickets(
   userId: string = '',
   role: string = 'teacher',
-  assignedCourseIds: string[] = []
+  assignedCourseIds: string[] = [],
+  forceRefresh = false
 ): Promise<SupportTicket[]> {
-  try {
-    const params = new URLSearchParams({
-      role: role || 'teacher',
-      assistantId: userId || '',
-    });
+  return cachedFetch(
+    `support:staff:${role}:${userId}`,
+    async () => {
+      try {
+        const params = new URLSearchParams({
+          role: role || 'teacher',
+          assistantId: userId || '',
+        });
 
-    const res = await fetch(`/api/support/tickets?${params.toString()}`, {
-      cache: 'no-store',
-    });
+        const [res, assistants] = await Promise.all([
+          fetch(`/api/support/tickets?${params.toString()}`, {
+            cache: 'no-store',
+          }),
+          role === 'assistant' && userId ? fetchAssistants().catch(() => []) : Promise.resolve([]),
+        ]);
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.tickets)) {
-        let remoteTickets: SupportTicket[] = data.tickets.map(hydrateTicket);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success && Array.isArray(data.tickets)) {
+            let remoteTickets: SupportTicket[] = data.tickets.map(hydrateTicket);
 
-        if (role === 'assistant' && userId) {
-          try {
-            const assistants = await fetchAssistants();
-            const myProfile = assistants.find((a) => a.id === userId);
-            const perm = myProfile?.permissions;
+            if (role === 'assistant' && userId) {
+              try {
+                const myProfile = assistants.find((a) => a.id === userId);
+                const perm = myProfile?.permissions;
 
-            const canTech = perm ? perm.canHandleTechnicalSupport ?? true : true;
-            const canAcademic = perm ? perm.canHandleAcademicSupport ?? true : true;
-            const canAllCourses = perm ? perm.canManageAllCourses ?? false : false;
-            const assignedIds: string[] = perm?.assignedCourseIds || assignedCourseIds || [];
+                const canTech = perm ? perm.canHandleTechnicalSupport ?? true : true;
+                const canAcademic = perm ? perm.canHandleAcademicSupport ?? true : true;
+                const canAllCourses = perm ? perm.canManageAllCourses ?? false : false;
+                const assignedIds: string[] = perm?.assignedCourseIds || assignedCourseIds || [];
 
-            remoteTickets = remoteTickets.filter((ticket: any) => {
-              if (
-                ticket.assignedToAssistantId === userId ||
-                ticket.assigned_to_assistant_id === userId
-              ) {
-                return true;
-              }
-              if (ticket.ticketType === 'technical' || ticket.ticket_type === 'technical') {
-                return canTech;
-              }
-              if (ticket.ticketType === 'academic' || ticket.ticket_type === 'academic') {
-                if (!canAcademic) return false;
-                if (canAllCourses) return true;
-                const cId = ticket.courseId || ticket.course_id;
-                if (!cId) return true;
-                return assignedIds.includes(cId);
-              }
-              return true;
-            });
-          } catch {}
+                remoteTickets = remoteTickets.filter((ticket: any) => {
+                  if (
+                    ticket.assignedToAssistantId === userId ||
+                    ticket.assigned_to_assistant_id === userId
+                  ) {
+                    return true;
+                  }
+                  if (ticket.ticketType === 'technical' || ticket.ticket_type === 'technical') {
+                    return canTech;
+                  }
+                  if (ticket.ticketType === 'academic' || ticket.ticket_type === 'academic') {
+                    if (!canAcademic) return false;
+                    if (canAllCourses) return true;
+                    const cId = ticket.courseId || ticket.course_id;
+                    if (!cId) return true;
+                    return assignedIds.includes(cId);
+                  }
+                  return true;
+                });
+              } catch {}
+            }
+
+            saveLocalTickets(remoteTickets);
+            return remoteTickets;
+          }
         }
-
-        saveLocalTickets(remoteTickets);
-        return remoteTickets;
+      } catch (err) {
+        console.warn('getStaffTickets API error, using local fallback:', err);
       }
-    }
-  } catch (err) {
-    console.warn('getStaffTickets API error, using local fallback:', err);
-  }
 
-  const local = getLocalTickets();
-  return local
-    .map(hydrateTicket)
-    .sort(
-      (a, b) =>
-        new Date(b.createdAt || b.created_at || 0).getTime() -
-        new Date(a.createdAt || a.created_at || 0).getTime()
-    );
+      const local = getLocalTickets();
+      return local
+        .map(hydrateTicket)
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt || b.created_at || 0).getTime() -
+            new Date(a.createdAt || a.created_at || 0).getTime()
+        );
+    },
+    { ttlMs: 15_000, forceRefresh }
+  );
 }
 
 /**
@@ -320,6 +346,7 @@ export async function createTicket(data: {
   const serverTicket = hydrateTicket(resData.ticket);
   const current = getLocalTickets().filter((t) => t.id !== serverTicket.id);
   saveLocalTickets([serverTicket, ...current]);
+  invalidateCache('support:');
   return serverTicket;
 }
 
@@ -446,6 +473,7 @@ export async function addTicketMessage(
     return t;
   });
   saveLocalTickets(updatedTickets);
+  invalidateCache('support:');
 
   return savedMsg;
 }
@@ -482,6 +510,7 @@ export async function updateTicketStatus(
   const serverTicket = hydrateTicket(resData.ticket);
   const allTickets = getLocalTickets();
   saveLocalTickets(allTickets.map((t) => (t.id === ticketId ? serverTicket : t)));
+  invalidateCache('support:');
   return serverTicket;
 }
 
@@ -512,6 +541,7 @@ export async function assignTicketToAssistant(
   const serverTicket = hydrateTicket(resData.ticket);
   const allTickets = getLocalTickets();
   saveLocalTickets(allTickets.map((t) => (t.id === ticketId ? serverTicket : t)));
+  invalidateCache('support:');
   return serverTicket;
 }
 

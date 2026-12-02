@@ -12,9 +12,9 @@ import {
   Lock,
   ArrowRight,
 } from 'lucide-react';
-import { fetchAllCourses, CourseData } from '@/lib/academicService';
+import { fetchAllCourses, getCachedCoursesSnapshot, CourseData } from '@/lib/academicService';
 import { useAuth } from '@/context/AuthContext';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   COURSE_PERMISSION_LABELS,
@@ -30,13 +30,48 @@ import {
 
 export default function AssistantCoursesPage() {
   const { currentUser, currentRole } = useAuth();
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [perms, setPerms] = useState<AssistantPermissionsConfig | null>(null);
-  const [loading, setLoading] = useState(true);
+  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
+
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedCourses = getCachedCoursesSnapshot();
+  const initialPerms: AssistantPermissionsConfig | null = isTeacherOverride
+    ? {
+        roleTitle: 'صلاحيات المعلم',
+        canManageStudents: true,
+        canApproveRegistrations: true,
+        canViewStudentPasswords: false,
+        studentPermissions: { ...FULL_STUDENT_PERMISSIONS },
+        canManageAllCourses: true,
+        assignedCourseIds: [],
+        globalCoursePermissions: { ...FULL_COURSE_PERMISSIONS },
+        coursePermissionsMap: {},
+        canHandleAcademicSupport: true,
+        canHandleTechnicalSupport: true,
+        canReviewHomework: true,
+        canPublishAnnouncements: true,
+        canSendMessages: true,
+      }
+    : cachedAssistant?.success && cachedAssistant.data
+    ? normalizeAssistantPermissions(
+        cachedAssistant.data.permissions as Record<string, any>,
+        cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+      )
+    : null;
+
+  const initialCourses =
+    initialPerms && cachedCourses
+      ? cachedCourses.filter(
+          (c) =>
+            canAccessCourse(initialPerms, c.id) &&
+            hasAnyCoursePermission(resolveCoursePermissions(initialPerms, c.id))
+        )
+      : [];
+
+  const [courses, setCourses] = useState<CourseData[]>(() => initialCourses);
+  const [perms, setPerms] = useState<AssistantPermissionsConfig | null>(initialPerms);
+  const [loading, setLoading] = useState(() => !(initialPerms && cachedCourses));
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStage, setSelectedStage] = useState<string>('all');
-
-  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
 
   useEffect(() => {
     let isMounted = true;
@@ -44,6 +79,8 @@ export default function AssistantCoursesPage() {
     async function load() {
       try {
         let resolvedPerms: AssistantPermissionsConfig;
+        let allCourses: CourseData[];
+
         if (isTeacherOverride) {
           resolvedPerms = {
             roleTitle: 'صلاحيات المعلم',
@@ -61,8 +98,12 @@ export default function AssistantCoursesPage() {
             canPublishAnnouncements: true,
             canSendMessages: true,
           };
+          allCourses = await fetchAllCourses();
         } else {
-          const res = await fetchMyAssistantProfileServerAction();
+          const [res, coursesRes] = await Promise.all([
+            fetchMyAssistantProfileCached(),
+            fetchAllCourses(),
+          ]);
           resolvedPerms =
             res.success && res.data
               ? normalizeAssistantPermissions(
@@ -70,9 +111,9 @@ export default function AssistantCoursesPage() {
                   res.data.permissions as Partial<AssistantPermissionsConfig>
                 )
               : normalizeAssistantPermissions(null, null);
+          allCourses = coursesRes;
         }
 
-        const allCourses = await fetchAllCourses();
         if (!isMounted) return;
 
         setPerms(resolvedPerms);

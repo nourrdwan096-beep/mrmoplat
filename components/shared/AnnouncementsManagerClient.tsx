@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   fetchAnnouncements,
+  getCachedAnnouncementsSnapshot,
   deleteAnnouncement,
   restoreAnnouncement,
   togglePinAnnouncement,
@@ -33,8 +34,9 @@ interface AnnouncementsManagerClientProps {
 export default function AnnouncementsManagerClient({
   basePath,
 }: AnnouncementsManagerClientProps) {
-  const [announcements, setAnnouncements] = useState<AnnouncementData[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedAnnouncements = getCachedAnnouncementsSnapshot();
+  const [announcements, setAnnouncements] = useState<AnnouncementData[]>(() => cachedAnnouncements || []);
+  const [loading, setLoading] = useState(() => !cachedAnnouncements);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 

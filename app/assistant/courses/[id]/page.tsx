@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, Lock } from 'lucide-react';
 import CourseDetailManagerClient from '@/components/shared/CourseDetailManagerClient';
 import { useAuth } from '@/context/AuthContext';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   CourseGranularPermissions,
@@ -25,11 +25,31 @@ export default function AssistantCourseDetailPage({ params }: PageProps) {
   const courseId = resolvedParams.id;
   const { currentUser } = useAuth();
 
-  const [loading, setLoading] = useState(true);
-  const [authorized, setAuthorized] = useState(false);
-  const [permsConfig, setPermsConfig] = useState<AssistantPermissionsConfig | null>(null);
-  const [coursePerms, setCoursePerms] = useState<CourseGranularPermissions | null>(null);
-  const [isTeacherOverride, setIsTeacherOverride] = useState(false);
+  const isTeacherUser = currentUser?.role === 'super_admin' || currentUser?.role === 'teacher';
+  const cachedAssistant = !isTeacherUser ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedNormalized =
+    cachedAssistant?.success && cachedAssistant.data && cachedAssistant.data.isFrozen !== true
+      ? normalizeAssistantPermissions(
+          cachedAssistant.data.permissions as Record<string, any>,
+          cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+        )
+      : null;
+
+  const [loading, setLoading] = useState(() => !isTeacherUser && !cachedNormalized);
+  const [authorized, setAuthorized] = useState(() => {
+    if (isTeacherUser) return true;
+    if (!cachedNormalized) return false;
+    return Boolean(
+      canAccessCourse(cachedNormalized, courseId) &&
+        hasAnyCoursePermission(resolveCoursePermissions(cachedNormalized, courseId))
+    );
+  });
+  const [permsConfig, setPermsConfig] = useState<AssistantPermissionsConfig | null>(cachedNormalized);
+  const [coursePerms, setCoursePerms] = useState<CourseGranularPermissions | null>(() => {
+    if (isTeacherUser) return FULL_COURSE_PERMISSIONS;
+    return cachedNormalized ? resolveCoursePermissions(cachedNormalized, courseId) : null;
+  });
+  const [isTeacherOverride, setIsTeacherOverride] = useState(isTeacherUser);
 
   useEffect(() => {
     let isMounted = true;
@@ -45,7 +65,7 @@ export default function AssistantCourseDetailPage({ params }: PageProps) {
           return;
         }
 
-        const res = await fetchMyAssistantProfileServerAction();
+        const res = await fetchMyAssistantProfileCached();
         if (!isMounted) return;
 
         if (!res.success || !res.data || res.data.isActive === false) {

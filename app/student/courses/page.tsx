@@ -1,17 +1,30 @@
 'use client';
 import React, { useEffect, useState, useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchAllCourses, CourseData, fetchStudentEnrolledCourseIds } from '@/lib/academicService';
+import {
+  fetchAllCourses,
+  CourseData,
+  fetchStudentEnrolledCourseIds,
+  getCachedCoursesSnapshot,
+  getCachedEnrolledCourseIdsSnapshot,
+} from '@/lib/academicService';
 import CourseCard from '@/components/CourseCard';
 import { BookOpen, Search, Sparkles, LayoutGrid } from 'lucide-react';
 
 export default function StudentCoursesPage() {
   const { currentUser } = useAuth();
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [enrolledIds, setEnrolledIds] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedCourses = getCachedCoursesSnapshot();
+  const cachedEnrolled = currentUser?.id ? getCachedEnrolledCourseIdsSnapshot(currentUser.id) : undefined;
+
+  const [courses, setCourses] = useState<CourseData[]>(() =>
+    cachedCourses ? cachedCourses.filter((c) => c.isPublished) : []
+  );
+  const [enrolledIds, setEnrolledIds] = useState<string[]>(() => cachedEnrolled || []);
+  const [loading, setLoading] = useState(!(cachedCourses && cachedEnrolled));
   
-  const [activeTab, setActiveTab] = useState<'my_courses' | 'explore'>('explore');
+  const [activeTab, setActiveTab] = useState<'my_courses' | 'explore'>(() =>
+    cachedEnrolled && cachedEnrolled.length > 0 ? 'my_courses' : 'explore'
+  );
 
   // Filters
   const [selectedStage, setSelectedStage] = useState<'all' | 'middle' | 'high'>('all');
@@ -20,6 +33,7 @@ export default function StudentCoursesPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
+    let active = true;
     async function load() {
       if (!currentUser?.id) return;
       try {
@@ -27,6 +41,7 @@ export default function StudentCoursesPage() {
           fetchAllCourses(),
           fetchStudentEnrolledCourseIds(currentUser.id, currentUser.email)
         ]);
+        if (!active) return;
         setCourses(all.filter(c => c.isPublished));
         setEnrolledIds(eIds);
         if (eIds.length > 0) {
@@ -35,10 +50,13 @@ export default function StudentCoursesPage() {
       } catch (error) {
         console.error(error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     load();
+    return () => {
+      active = false;
+    };
   }, [currentUser?.id, currentUser?.email]);
 
   const enrolledCourses = useMemo(() => courses.filter(c => enrolledIds.includes(c.id)), [courses, enrolledIds]);

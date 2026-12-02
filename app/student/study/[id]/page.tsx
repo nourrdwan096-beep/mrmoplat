@@ -2,7 +2,7 @@
 
 import React, { useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { fetchAllCourses, fetchUnitsByCourse, fetchItemsByUnit } from '@/lib/academicService';
+import { resolveItemCourseId } from '@/lib/academicService';
 
 export default function StudentStudyRedirectPage() {
   const params = useParams();
@@ -17,16 +17,10 @@ export default function StudentStudyRedirectPage() {
       }
 
       try {
-        const courses = await fetchAllCourses();
-        for (const c of courses) {
-          const units = await fetchUnitsByCourse(c.id);
-          for (const u of units) {
-            const items = await fetchItemsByUnit(u.id);
-            if (items.some(it => it.id === itemId)) {
-              router.replace(`/watch/${c.id}/${itemId}`);
-              return;
-            }
-          }
+        const courseId = await resolveItemCourseId(itemId);
+        if (courseId) {
+          router.replace(`/watch/${courseId}/${itemId}`);
+          return;
         }
       } catch (err) {
         console.error(err);

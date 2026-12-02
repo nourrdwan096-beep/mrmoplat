@@ -12,9 +12,9 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchStudents, StudentProfile } from '@/lib/studentService';
+import { fetchStudents, getCachedStudentsSnapshot, StudentProfile } from '@/lib/studentService';
 import { sendMessage, fetchAllTeacherMessages, StudentMessage } from '@/lib/messagingService';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   normalizeAssistantPermissions,
@@ -22,10 +22,29 @@ import {
 
 export default function AssistantMessagesPage() {
   const { currentUser, currentRole } = useAuth();
-  const [loadingAuth, setLoadingAuth] = useState(true);
-  const [authorized, setAuthorized] = useState(false);
+  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedStudents = getCachedStudentsSnapshot();
+  const cachedCanSend = isTeacherOverride
+    ? true
+    : Boolean(
+        cachedAssistant?.success &&
+          cachedAssistant.data &&
+          cachedAssistant.data.isActive !== false &&
+          normalizeAssistantPermissions(
+            cachedAssistant.data.permissions as Record<string, any>,
+            cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+          ).canSendMessages
+      );
 
-  const [students, setStudents] = useState<StudentProfile[]>([]);
+  const [loadingAuth, setLoadingAuth] = useState(
+    () => !isTeacherOverride && !cachedAssistant?.success
+  );
+  const [authorized, setAuthorized] = useState(cachedCanSend);
+
+  const [students, setStudents] = useState<StudentProfile[]>(() =>
+    cachedStudents ? cachedStudents.filter((s) => s.status === 'active') : []
+  );
   const [selectedRecipient, setSelectedRecipient] = useState<'broadcast' | string>('broadcast');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -48,11 +67,10 @@ export default function AssistantMessagesPage() {
 
     async function init() {
       try {
-        const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
         let canSend = isTeacherOverride;
 
         if (!isTeacherOverride) {
-          const res = await fetchMyAssistantProfileServerAction();
+          const res = await fetchMyAssistantProfileCached();
           if (res.success && res.data && res.data.isActive !== false) {
             const perms = normalizeAssistantPermissions(
               res.data.permissions as Record<string, any>,
@@ -66,10 +84,13 @@ export default function AssistantMessagesPage() {
         setAuthorized(canSend);
 
         if (canSend) {
-          const all = await fetchStudents();
+          const [all, allMsgs] = await Promise.all([
+            fetchStudents(),
+            fetchAllTeacherMessages(),
+          ]);
           if (!isMounted) return;
           setStudents(all.filter((s) => s.status === 'active'));
-          await loadMessages();
+          setRecentMessages(allMsgs.slice(0, 10));
         }
       } catch (err) {
         console.error('AssistantMessagesPage init error:', err);
@@ -83,7 +104,7 @@ export default function AssistantMessagesPage() {
     return () => {
       isMounted = false;
     };
-  }, [currentRole]);
+  }, [currentRole, isTeacherOverride]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ShieldAlert, ArrowRight } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   CourseGranularPermissions,
@@ -21,10 +21,35 @@ export default function AssistantItemBuilderPage({
 }) {
   const { id: courseId, itemId } = React.use(params);
   const { currentRole } = useAuth();
-  const [loading, setLoading] = useState(true);
-  const [allowed, setAllowed] = useState(false);
-  const [coursePerms, setCoursePerms] = useState<CourseGranularPermissions | null>(null);
-  const [allowedTargetIds, setAllowedTargetIds] = useState<string[] | null>(null);
+  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedPerms = cachedAssistant?.success
+    ? (cachedAssistant.data?.permissions as AssistantPermissionsConfig | undefined)
+    : undefined;
+  const cachedCoursePerms =
+    cachedPerms && canAccessCourse(cachedPerms, courseId)
+      ? resolveCoursePermissions(cachedPerms, courseId)
+      : null;
+  const cachedAllowed = Boolean(
+    cachedCoursePerms &&
+      (cachedCoursePerms.canEditCourseSettings ||
+        cachedCoursePerms.canAddExams ||
+        cachedCoursePerms.canAddHomework ||
+        cachedCoursePerms.canConvertAssessments ||
+        cachedCoursePerms.canViewQuestions ||
+        cachedCoursePerms.canAddQuestions ||
+        cachedCoursePerms.canEditQuestions ||
+        cachedCoursePerms.canDeleteQuestions)
+  );
+
+  const [loading, setLoading] = useState(() => !isTeacherOverride && !cachedPerms);
+  const [allowed, setAllowed] = useState(() => isTeacherOverride || cachedAllowed);
+  const [coursePerms, setCoursePerms] = useState<CourseGranularPermissions | null>(() =>
+    isTeacherOverride ? FULL_COURSE_PERMISSIONS : cachedCoursePerms
+  );
+  const [allowedTargetIds, setAllowedTargetIds] = useState<string[] | null>(() =>
+    cachedPerms ? (cachedPerms.canManageAllCourses ? null : cachedPerms.assignedCourseIds) : null
+  );
 
   useEffect(() => {
     let active = true;
@@ -39,7 +64,7 @@ export default function AssistantItemBuilderPage({
       }
 
       try {
-        const res = await fetchMyAssistantProfileServerAction();
+        const res = await fetchMyAssistantProfileCached();
         if (!active) return;
         const perms = res.success
           ? (res.data?.permissions as AssistantPermissionsConfig | undefined)

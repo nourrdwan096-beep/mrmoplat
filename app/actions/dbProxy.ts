@@ -413,6 +413,154 @@ export async function fetchCoursesServer(): Promise<any[]> {
   }
 }
 
+export async function fetchCourseByIdServer(courseId: string): Promise<any | null> {
+  if (!courseId) return null;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('courses')
+      .select('*')
+      .eq('id', courseId)
+      .maybeSingle();
+
+    if (error || !data) {
+      if (error) console.error('fetchCourseByIdServer error:', error);
+      return null;
+    }
+
+    return parseCourseFromRow(data);
+  } catch (err) {
+    console.error('fetchCourseByIdServer exception:', err);
+    return null;
+  }
+}
+
+export async function resolveItemCourseServer(itemId: string): Promise<string | null> {
+  if (!itemId) return null;
+  try {
+    return await resolveCourseIdForItem(itemId);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCourseCurriculumServer(courseId: string): Promise<{
+  course: any | null;
+  units: any[];
+  itemsByUnit: Record<string, any[]>;
+}> {
+  if (!courseId) {
+    return { course: null, units: [], itemsByUnit: {} };
+  }
+
+  try {
+    const [session, courseRes, unitsRes, itemsRes] = await Promise.all([
+      getServerSession(),
+      supabaseAdmin.from('courses').select('*').eq('id', courseId).maybeSingle(),
+      supabaseAdmin
+        .from('course_units')
+        .select('*')
+        .eq('course_id', courseId)
+        .order('order_index', { ascending: true }),
+      supabaseAdmin
+        .from('unit_items')
+        .select('*')
+        .eq('course_id', courseId)
+        .order('order_index', { ascending: true }),
+    ]);
+
+    if (courseRes.error) {
+      console.error('fetchCourseCurriculumServer course error:', courseRes.error);
+    }
+    if (unitsRes.error) {
+      console.error('fetchCourseCurriculumServer units error:', unitsRes.error);
+    }
+    if (itemsRes.error) {
+      console.error('fetchCourseCurriculumServer items error:', itemsRes.error);
+    }
+
+    const courseRow = courseRes.data;
+    const course = courseRow ? parseCourseFromRow(courseRow) : null;
+
+    let canViewMedia = Boolean(session?.isStaff);
+    if (!canViewMedia && session?.role === 'student' && session.status === 'active') {
+      if (courseRow && (courseRow.is_free === true || Number(courseRow.price) === 0)) {
+        canViewMedia = true;
+      } else {
+        const { data: enrollment } = await supabaseAdmin
+          .from('course_enrollments')
+          .select('id')
+          .eq('student_id', session.id)
+          .eq('course_id', courseId)
+          .eq('is_active', true)
+          .maybeSingle();
+        canViewMedia = Boolean(enrollment?.id);
+      }
+    }
+
+    const canExposeRawVideoSource = Boolean(
+      session?.isTeacher ||
+        (session?.isStaff &&
+          canAssistantAccessAnyCoursePerm(session, courseId, [
+            'canAddVideos',
+            'canEditCourseSettings',
+            'canTransferContent',
+          ]))
+    );
+
+    const units = (unitsRes.data || []).map((u: any) => ({
+      id: u.id,
+      courseId: u.course_id,
+      unitNumber: u.unit_number || u.order_index || 1,
+      title: u.title,
+      description: u.description || '',
+      orderIndex: u.order_index || 1,
+      isPublished: u.is_published ?? true,
+      createdAt: u.created_at || new Date().toISOString(),
+    }));
+
+    const itemsByUnit: Record<string, any[]> = {};
+    for (const u of units) {
+      itemsByUnit[u.id] = [];
+    }
+
+    for (const i of itemsRes.data || []) {
+      const mappedItem = {
+        id: i.id,
+        unitId: i.unit_id,
+        courseId: i.course_id,
+        itemType: i.item_type,
+        title: i.title,
+        description: i.description || '',
+        orderIndex: i.order_index || 1,
+        durationMinutes: i.duration_minutes || 0,
+        totalMarks: i.total_marks || 100,
+        passingScorePercentage: i.passing_score_percentage || 60,
+        maxExamAttempts:
+          i.max_exam_attempts !== null && i.max_exam_attempts !== undefined
+            ? Number(i.max_exam_attempts)
+            : 3,
+        startDate: i.start_date || undefined,
+        endDate: i.end_date || undefined,
+        videoSourceType: i.video_source_type || 'internal_secured',
+        obfuscatedVideoId: canExposeRawVideoSource ? i.obfuscated_video_id || '' : '',
+        directVideoUrl: canExposeRawVideoSource ? i.direct_video_url || '' : '',
+        pdfAttachmentUrl: canViewMedia ? i.pdf_attachment_url || '' : '',
+        isPrerequisiteRequired: i.is_prerequisite_required ?? true,
+        createdAt: i.created_at || new Date().toISOString(),
+      };
+      if (!itemsByUnit[i.unit_id]) {
+        itemsByUnit[i.unit_id] = [];
+      }
+      itemsByUnit[i.unit_id].push(mappedItem);
+    }
+
+    return { course, units, itemsByUnit };
+  } catch (err) {
+    console.error('fetchCourseCurriculumServer exception:', err);
+    return { course: null, units: [], itemsByUnit: {} };
+  }
+}
+
 export async function saveCourseServer(course: any): Promise<any> {
   const staff = await requireStaffSession();
   if (!staff) {

@@ -2,7 +2,7 @@
 
 import React, { useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { fetchAllCourses, fetchUnitsByCourse, fetchItemsByUnit } from '@/lib/academicService';
+import { fetchAllCourses, fetchCourseCurriculum, resolveItemCourseId } from '@/lib/academicService';
 
 function WatchRouterContent() {
   const searchParams = useSearchParams();
@@ -18,10 +18,18 @@ function WatchRouterContent() {
         return;
       }
 
+      if (itemId && !courseId) {
+        const resolvedCourseId = await resolveItemCourseId(itemId);
+        if (resolvedCourseId) {
+          router.replace(`/watch/${resolvedCourseId}/${itemId}`);
+          return;
+        }
+      }
+
       if (courseId) {
-        const units = await fetchUnitsByCourse(courseId);
+        const { units, itemsByUnit } = await fetchCourseCurriculum(courseId);
         if (units.length > 0) {
-          const items = await fetchItemsByUnit(units[0].id);
+          const items = itemsByUnit[units[0].id] || [];
           const firstVideo = items.find((i) => i.itemType === 'video') || items[0];
           if (firstVideo) {
             router.replace(`/watch/${courseId}/${firstVideo.id}`);
@@ -34,9 +42,9 @@ function WatchRouterContent() {
       const courses = await fetchAllCourses();
       if (courses.length > 0) {
         const firstCourse = courses[0];
-        const units = await fetchUnitsByCourse(firstCourse.id);
+        const { units, itemsByUnit } = await fetchCourseCurriculum(firstCourse.id);
         if (units.length > 0) {
-          const items = await fetchItemsByUnit(units[0].id);
+          const items = itemsByUnit[units[0].id] || [];
           const firstVideo = items.find((i) => i.itemType === 'video') || items[0];
           if (firstVideo) {
             router.replace(`/watch/${firstCourse.id}/${firstVideo.id}`);

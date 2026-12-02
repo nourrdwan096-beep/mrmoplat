@@ -4,8 +4,8 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
-import { fetchAllCourses, CourseData } from '@/lib/academicService';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
+import { fetchAllCourses, getCachedCoursesSnapshot, CourseData } from '@/lib/academicService';
 import {
   AssistantPermissionsConfig,
   FULL_COURSE_PERMISSIONS,
@@ -16,20 +16,47 @@ import AssistantPermissionsManifest from '@/components/shared/AssistantPermissio
 
 export default function AssistantPermissionsPage() {
   const { currentUser, currentRole } = useAuth();
-  const [loading, setLoading] = useState(true);
-  const [permissions, setPermissions] = useState<AssistantPermissionsConfig | null>(null);
-  const [courses, setCourses] = useState<CourseData[]>([]);
+  const isTeacherOverride = currentRole === 'teacher' || currentRole === 'super_admin';
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedCourses = getCachedCoursesSnapshot();
+
+  const initialPerms: AssistantPermissionsConfig | null = isTeacherOverride
+    ? {
+        roleTitle: 'صلاحيات المعلم المالك للمنصة',
+        canManageStudents: true,
+        canApproveRegistrations: true,
+        canViewStudentPasswords: false,
+        studentPermissions: { ...FULL_STUDENT_PERMISSIONS },
+        canManageAllCourses: true,
+        assignedCourseIds: [],
+        globalCoursePermissions: { ...FULL_COURSE_PERMISSIONS },
+        coursePermissionsMap: {},
+        canHandleAcademicSupport: true,
+        canHandleTechnicalSupport: true,
+        canReviewHomework: true,
+        canPublishAnnouncements: true,
+        canSendMessages: true,
+      }
+    : cachedAssistant?.success && cachedAssistant.data
+    ? normalizeAssistantPermissions(
+        cachedAssistant.data.permissions as Record<string, any>,
+        cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+      )
+    : null;
+
+  const [loading, setLoading] = useState(() => !(initialPerms && cachedCourses));
+  const [permissions, setPermissions] = useState<AssistantPermissionsConfig | null>(initialPerms);
+  const [courses, setCourses] = useState<CourseData[]>(() => cachedCourses || []);
 
   useEffect(() => {
     let isMounted = true;
 
     async function loadManifest() {
       try {
-        const allCourses = await fetchAllCourses();
-        if (!isMounted) return;
-        setCourses(allCourses || []);
-
-        if (currentRole === 'teacher' || currentRole === 'super_admin') {
+        if (isTeacherOverride) {
+          const allCourses = await fetchAllCourses();
+          if (!isMounted) return;
+          setCourses(allCourses || []);
           setPermissions({
             roleTitle: 'صلاحيات المعلم المالك للمنصة',
             canManageStudents: true,
@@ -50,8 +77,13 @@ export default function AssistantPermissionsPage() {
           return;
         }
 
-        const res = await fetchMyAssistantProfileServerAction();
+        const [allCourses, res] = await Promise.all([
+          fetchAllCourses(),
+          fetchMyAssistantProfileCached(),
+        ]);
         if (!isMounted) return;
+        setCourses(allCourses || []);
+
         if (res.success && res.data) {
           const normalized = normalizeAssistantPermissions(
             res.data.permissions as Record<string, any>,
@@ -75,7 +107,7 @@ export default function AssistantPermissionsPage() {
     return () => {
       isMounted = false;
     };
-  }, [currentUser, currentRole]);
+  }, [currentUser, currentRole, isTeacherOverride]);
 
   if (loading || !permissions) {
     return (

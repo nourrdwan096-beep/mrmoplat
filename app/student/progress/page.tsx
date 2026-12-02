@@ -6,8 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { 
   fetchAllCourses, 
   fetchStudentEnrolledCourseIds, 
-  fetchUnitsByCourse, 
-  fetchItemsByUnit, 
+  fetchCourseCurriculum,
   fetchStudentProgress,
   CourseData, 
   UnitData, 
@@ -54,26 +53,37 @@ export default function StudentProgressPage() {
   const [viewingCertificate, setViewingCertificate] = useState<EarnedCertificate | null>(null);
 
   useEffect(() => {
+    let active = true;
     async function loadAcademicProgress() {
       if (!currentUser?.id) return;
       try {
-        const enrolledIds = await fetchStudentEnrolledCourseIds(currentUser.id, currentUser.email);
-        const allCourses = await fetchAllCourses();
+        const [enrolledIds, allCourses] = await Promise.all([
+          fetchStudentEnrolledCourseIds(currentUser.id, currentUser.email),
+          fetchAllCourses(),
+        ]);
         const myCourses = allCourses.filter(c => enrolledIds.includes(c.id));
+
+        const perCourseResults = await Promise.all(
+          myCourses.map(async (course) => {
+            const [curriculum, progressMap] = await Promise.all([
+              fetchCourseCurriculum(course.id),
+              fetchStudentProgress(currentUser.id, course.id),
+            ]);
+            const units = curriculum.units;
+            const allItems: UnitItemData[] = [];
+            for (const u of units) {
+              allItems.push(...(curriculum.itemsByUnit[u.id] || []));
+            }
+            return { course, units, allItems, progressMap };
+          })
+        );
+
+        if (!active) return;
 
         const summaries: CourseProgressSummary[] = [];
         const earnedCerts: EarnedCertificate[] = [];
 
-        for (const course of myCourses) {
-          const units = await fetchUnitsByCourse(course.id);
-          const allItems: UnitItemData[] = [];
-          for (const u of units) {
-            const items = await fetchItemsByUnit(u.id);
-            allItems.push(...items);
-          }
-
-          const progressMap = await fetchStudentProgress(currentUser.id, course.id);
-
+        for (const { course, units, allItems, progressMap } of perCourseResults) {
           let totalItems = allItems.length;
           let completedItems = 0;
           let scoreSum = 0;

@@ -20,7 +20,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { AssistantData } from '@/lib/teacherService';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   hasAnyCoursePermission,
@@ -37,8 +37,18 @@ export function AssistantLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [assistantData, setAssistantData] = useState<AssistantData | null>(null);
-  const [loading, setLoading] = useState(true);
+
+  const cachedAssistant =
+    currentRole === 'assistant' ? getCachedAssistantProfileSnapshot() : undefined;
+  const [assistantData, setAssistantData] = useState<AssistantData | null>(() =>
+    cachedAssistant?.success && cachedAssistant.data
+      ? (cachedAssistant.data as AssistantData)
+      : null
+  );
+  const [loading, setLoading] = useState(() => {
+    if (currentRole === 'teacher' || currentRole === 'super_admin') return false;
+    return !(cachedAssistant?.success && cachedAssistant.data);
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -51,7 +61,7 @@ export function AssistantLayout({ children }: { children: React.ReactNode }) {
 
       if (currentRole === 'assistant' && currentUser?.id) {
         try {
-          const res = await fetchMyAssistantProfileServerAction();
+          const res = await fetchMyAssistantProfileCached();
           if (isMounted && res.success && res.data) {
             setAssistantData(res.data as AssistantData);
           }

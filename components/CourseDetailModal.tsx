@@ -7,8 +7,8 @@ import { useRouter } from 'next/navigation';
 import { Course } from '@/lib/types';
 import { useAuth } from '@/context/AuthContext';
 import {
-  fetchUnitsByCourse,
-  fetchItemsByUnit,
+  fetchCourseCurriculum,
+  getCachedCourseCurriculumSnapshot,
   UnitData,
   UnitItemData,
   isStudentEnrolledInCourse,
@@ -87,36 +87,38 @@ export default function CourseDetailModal({
     if (!course) return;
 
     let isMounted = true;
+    const cached = getCachedCourseCurriculumSnapshot(course.id);
+
     Promise.resolve().then(() => {
-      if (isMounted) {
-        setIsLoadingUnits(true);
-        setErrorMessage('');
-      }
-    });
-
-    // Check if student is already enrolled
-    if (currentUser?.id) {
-      isStudentEnrolledInCourse(currentUser.id, course.id).then((enrolled) => {
-        if (isMounted) setIsEnrolled(enrolled);
-      });
-    }
-
-    // Load actual units and items
-    fetchUnitsByCourse(course.id).then(async (fetchedUnits) => {
       if (!isMounted) return;
-      setUnits(fetchedUnits);
-
-      const itemsMap: Record<string, UnitItemData[]> = {};
-      for (const u of fetchedUnits) {
-        const items = await fetchItemsByUnit(u.id);
-        itemsMap[u.id] = items;
-      }
-
-      if (isMounted) {
-        setUnitItems(itemsMap);
+      setErrorMessage('');
+      if (cached) {
+        setUnits(cached.units);
+        setUnitItems(cached.itemsByUnit);
         setIsLoadingUnits(false);
+      } else {
+        setIsLoadingUnits(true);
       }
     });
+
+    Promise.all([
+      fetchCourseCurriculum(course.id),
+      currentUser?.id
+        ? isStudentEnrolledInCourse(currentUser.id, course.id)
+        : Promise.resolve(false),
+    ])
+      .then(([curriculum, enrolled]) => {
+        if (!isMounted) return;
+        setUnits(curriculum.units);
+        setUnitItems(curriculum.itemsByUnit);
+        if (currentUser?.id) {
+          setIsEnrolled(enrolled);
+        }
+        setIsLoadingUnits(false);
+      })
+      .catch(() => {
+        if (isMounted) setIsLoadingUnits(false);
+      });
 
     return () => {
       isMounted = false;

@@ -13,12 +13,14 @@ import {
 } from 'lucide-react';
 import {
   fetchStudents,
+  getCachedStudentsSnapshot,
   updateStudentStatus,
   deleteStudent,
   resetStudentDeviceLock,
   fetchStudentDevicesDetails,
   createStudentByTeacher,
   fetchPasswordResetRequests,
+  getCachedPasswordResetRequestsSnapshot,
   authorizeStudentPasswordResetByTeacher,
   revokePasswordResetByTeacher,
   bulkAuthorizePasswordResetByTeacher,
@@ -31,7 +33,7 @@ import {
 } from '@/lib/studentService';
 import { useAuth } from '@/context/AuthContext';
 import { sendMessage } from '@/lib/messagingService';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   DEFAULT_STUDENT_PERMISSIONS,
@@ -66,8 +68,19 @@ export default function StudentsManagementClient() {
   const { currentUser, currentRole } = useAuth();
   const isTeacherUser = currentRole === 'teacher' || currentRole === 'super_admin';
 
-  const [assistantPerms, setAssistantPerms] = useState<AssistantPermissionsConfig | null>(null);
-  const [permsLoaded, setPermsLoaded] = useState<boolean>(isTeacherUser);
+  const cachedAssistant = !isTeacherUser && currentRole === 'assistant'
+    ? getCachedAssistantProfileSnapshot()
+    : undefined;
+  const initialAssistantPerms =
+    cachedAssistant?.success && cachedAssistant.data
+      ? normalizeAssistantPermissions(
+          cachedAssistant.data.permissions as Record<string, any>,
+          cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+        )
+      : null;
+
+  const [assistantPerms, setAssistantPerms] = useState<AssistantPermissionsConfig | null>(initialAssistantPerms);
+  const [permsLoaded, setPermsLoaded] = useState<boolean>(isTeacherUser || Boolean(initialAssistantPerms));
 
   const sp: StudentGranularPermissions = isTeacherUser
     ? FULL_STUDENT_PERMISSIONS
@@ -94,9 +107,11 @@ export default function StudentsManagementClient() {
   const canDelete = isTeacherUser || sp.canDeleteStudents;
   const canRevealMasterEmail = isTeacherUser; // Strictly Teacher ONLY (Zero-Knowledge)
 
-  const [students, setStudents] = useState<ManagedStudentProfile[]>([]);
-  const [resetRequests, setResetRequests] = useState<PasswordResetRequestItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const cachedStudents = getCachedStudentsSnapshot();
+  const cachedResets = getCachedPasswordResetRequestsSnapshot();
+  const [students, setStudents] = useState<ManagedStudentProfile[]>(() => cachedStudents || []);
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequestItem[]>(() => cachedResets || []);
+  const [isLoading, setIsLoading] = useState(() => !cachedStudents);
   const [activeTab, setActiveTab] = useState<'pending' | 'active' | 'banned' | 'password_resets'>('pending');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -214,7 +229,7 @@ export default function StudentsManagementClient() {
       }
       if (currentRole === 'assistant') {
         try {
-          const res = await fetchMyAssistantProfileServerAction();
+          const res = await fetchMyAssistantProfileCached();
           if (mounted && res.success && res.data) {
             const norm = normalizeAssistantPermissions(
               res.data.permissions as Record<string, any>,
@@ -326,10 +341,10 @@ export default function StudentsManagementClient() {
         }
         setLoadingDeviceDetails(false);
 
-        const progMaps: Record<string, Record<string, StudentItemProgressData>> = {};
-        for (const c of enrolled) {
-          progMaps[c.id] = await fetchStudentProgress(detailsTargetStudent.id, c.id);
-        }
+        const progEntries = await Promise.all(
+          enrolled.map(async (c) => [c.id, await fetchStudentProgress(detailsTargetStudent.id, c.id)] as const)
+        );
+        const progMaps: Record<string, Record<string, StudentItemProgressData>> = Object.fromEntries(progEntries);
         setStudentProgressMap(progMaps);
       } catch (err) {
         console.warn('Error loading academic details:', err);

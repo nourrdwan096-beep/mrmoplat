@@ -18,11 +18,11 @@ import {
 
 import {
   fetchAllCourses,
-  getCourseById,
-  fetchUnitsByCourse,
+  getCachedCoursesSnapshot,
+  getCachedCourseCurriculumSnapshot,
+  fetchCourseCurriculum,
   saveUnit,
   removeUnit,
-  fetchItemsByUnit,
   saveUnitItem,
   removeUnitItem,
   copyItemToTargetCourse,
@@ -429,96 +429,89 @@ export default function CourseDetailManagerClient({
   };
 
   // Initial / Refresh Load
-  const loadData = async () => {
+  const loadData = async (forceRefresh = true) => {
     setLoading(true);
-    let found = await getCourseById(courseId);
-    const coursesList = await fetchAllCourses();
-    setAllCourses(filterCoursesForTransfer(coursesList));
-    if (!found) {
-      found = coursesList.find((c) => c.id === courseId) || null;
-    }
-    if (!found) {
-      setCourse(null);
+    try {
+      const [curriculum, coursesList, codesList, studentsList] = await Promise.all([
+        fetchCourseCurriculum(courseId, forceRefresh),
+        fetchAllCourses(forceRefresh),
+        hasCodesTab ? fetchCodesByCourse(courseId) : Promise.resolve([]),
+        hasStudentsTab ? fetchCourseEnrolledStudents(courseId) : Promise.resolve([]),
+      ]);
+
+      setAllCourses(filterCoursesForTransfer(coursesList));
+      const found =
+        curriculum.course || coursesList.find((c) => c.id === courseId) || null;
+      if (!found) {
+        setCourse(null);
+        setUnits([]);
+        setUnitItems({});
+        setCodes([]);
+        setEnrolledStudents([]);
+        return;
+      }
+
+      setCourse(found);
+      setUnits(curriculum.units);
+      setUnitItems(curriculum.itemsByUnit);
+      setCodes(hasCodesTab ? codesList : []);
+      setEnrolledStudents(hasStudentsTab ? studentsList : []);
+    } finally {
       setLoading(false);
-      return;
     }
-    setCourse(found);
-
-    const unitsList = await fetchUnitsByCourse(courseId);
-    setUnits(unitsList);
-
-    const itemsMap: { [unitId: string]: UnitItemData[] } = {};
-    for (const u of unitsList) {
-      const items = await fetchItemsByUnit(u.id);
-      itemsMap[u.id] = items;
-    }
-    setUnitItems(itemsMap);
-
-    if (hasCodesTab) {
-      const codesList = await fetchCodesByCourse(courseId);
-      setCodes(codesList);
-    } else {
-      setCodes([]);
-    }
-
-    if (hasStudentsTab) {
-      const studentsList = await fetchCourseEnrolledStudents(courseId);
-      setEnrolledStudents(studentsList);
-    } else {
-      setEnrolledStudents([]);
-    }
-
-    setLoading(false);
   };
 
   useEffect(() => {
     let isMounted = true;
-    const run = async () => {
-      let found = await getCourseById(courseId);
-      const coursesList = await fetchAllCourses();
-      if (!isMounted) return;
-      const filteredTargets =
-        isTeacher || allowedTargetCourseIds === null
-          ? coursesList
-          : coursesList.filter((c) => allowedTargetCourseIds.includes(c.id) || c.id === courseId);
-      setAllCourses(filteredTargets);
+    const cachedCurriculum = getCachedCourseCurriculumSnapshot(courseId);
+    const cachedCourses = getCachedCoursesSnapshot();
 
-      if (!found) {
-        found = coursesList.find((c) => c.id === courseId) || null;
-      }
-
-      if (!found) {
-        setCourse(null);
-        setLoading(false);
-        return;
-      }
-      setCourse(found);
-
-      const unitsList = await fetchUnitsByCourse(courseId);
-      if (!isMounted) return;
-      setUnits(unitsList);
-
-      const itemsMap: { [unitId: string]: UnitItemData[] } = {};
-      for (const u of unitsList) {
-        const items = await fetchItemsByUnit(u.id);
-        itemsMap[u.id] = items;
-      }
-      if (!isMounted) return;
-      setUnitItems(itemsMap);
-
-      if (hasCodesTab) {
-        const codesList = await fetchCodesByCourse(courseId);
-        if (!isMounted) return;
-        setCodes(codesList);
-      }
-
-      if (hasStudentsTab) {
-        const studentsList = await fetchCourseEnrolledStudents(courseId);
-        if (!isMounted) return;
-        setEnrolledStudents(studentsList);
-      }
-
+    if (cachedCurriculum?.course) {
+      setCourse(cachedCurriculum.course);
+      setUnits(cachedCurriculum.units);
+      setUnitItems(cachedCurriculum.itemsByUnit);
       setLoading(false);
+    }
+    if (cachedCourses) {
+      const filteredCached =
+        isTeacher || allowedTargetCourseIds === null
+          ? cachedCourses
+          : cachedCourses.filter((c) => allowedTargetCourseIds.includes(c.id) || c.id === courseId);
+      setAllCourses(filteredCached);
+    }
+
+    const run = async () => {
+      try {
+        const [curriculum, coursesList, codesList, studentsList] = await Promise.all([
+          fetchCourseCurriculum(courseId),
+          fetchAllCourses(),
+          hasCodesTab ? fetchCodesByCourse(courseId) : Promise.resolve([]),
+          hasStudentsTab ? fetchCourseEnrolledStudents(courseId) : Promise.resolve([]),
+        ]);
+
+        if (!isMounted) return;
+        const filteredTargets =
+          isTeacher || allowedTargetCourseIds === null
+            ? coursesList
+            : coursesList.filter((c) => allowedTargetCourseIds.includes(c.id) || c.id === courseId);
+        setAllCourses(filteredTargets);
+
+        const found =
+          curriculum.course || coursesList.find((c) => c.id === courseId) || null;
+        if (!found) {
+          setCourse(null);
+          setLoading(false);
+          return;
+        }
+
+        setCourse(found);
+        setUnits(curriculum.units);
+        setUnitItems(curriculum.itemsByUnit);
+        if (hasCodesTab) setCodes(codesList);
+        if (hasStudentsTab) setEnrolledStudents(studentsList);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
     };
 
     run();

@@ -9,13 +9,13 @@ import StudentQuizSolver from '@/components/StudentQuizSolver';
 import InteractiveDocumentViewer from '@/components/InteractiveDocumentViewer';
 import {
   getCourseById,
-  fetchUnitsByCourse,
-  fetchItemsByUnit,
+  fetchCourseCurriculum,
   fetchStudentProgress,
   recordStudentItemProgress,
   isItemAccessible,
   isStudentEnrolledInCourse,
   redeemActivationCodeForStudent,
+  getCachedCourseCurriculumSnapshot,
   CourseData,
   UnitData,
   UnitItemData,
@@ -90,38 +90,38 @@ export default function WatchLessonPage() {
     let isMounted = true;
     async function loadData() {
       if (!courseId) return;
-      setIsLoading(true);
+      const warmCurriculum = getCachedCourseCurriculumSnapshot(courseId);
+      if (!warmCurriculum) setIsLoading(true);
       setBlockedDeviceInfo(null);
       setIsNotEnrolled(false);
 
       try {
-        const foundCourse = await getCourseById(courseId);
-        if (!isMounted) return;
-        setCourse(foundCourse);
-
         // Check Auth First — strictly stop before fetching protected curriculum items
         if (!currentUser) {
+          const foundCourse = await getCourseById(courseId);
           if (!isMounted) return;
+          setCourse(foundCourse);
           setIsNotEnrolled(true);
           setIsLoading(false);
           return;
         }
 
         if (currentUser?.id && currentRole === 'student') {
-          if (foundCourse) {
-            const enrolled = await isStudentEnrolledInCourse(currentUser.id, courseId);
-            if (!enrolled) {
-              if (!isMounted) return;
-              setIsNotEnrolled(true);
-              setIsLoading(false);
-              return;
-            }
+          const [foundCourse, enrolled, devCheck] = await Promise.all([
+            getCourseById(courseId),
+            isStudentEnrolledInCourse(currentUser.id, courseId, currentUser.email),
+            registerOrVerifyStudentCourseDevice(currentUser.id, courseId),
+          ]);
+          if (!isMounted) return;
+          setCourse(foundCourse);
+
+          if (foundCourse && !enrolled) {
+            setIsNotEnrolled(true);
+            setIsLoading(false);
+            return;
           }
 
-          // Check Per-Course Device Limits for enrolled students
-          const devCheck = await registerOrVerifyStudentCourseDevice(currentUser.id, courseId);
           if (!devCheck.allowed) {
-            if (!isMounted) return;
             const maxDev = Number(devCheck.maxDevices ?? foundCourse?.maxDevices ?? 3);
             const activeCnt = Number(devCheck.activeCount ?? maxDev);
             setBlockedDeviceInfo({
@@ -136,32 +136,36 @@ export default function WatchLessonPage() {
           }
         }
 
-        const loadedUnits = await fetchUnitsByCourse(courseId);
+        const [curriculum, progressMap] = await Promise.all([
+          fetchCourseCurriculum(courseId),
+          currentUser?.id && currentRole === 'student'
+            ? fetchStudentProgress(currentUser.id, courseId)
+            : Promise.resolve({} as Record<string, StudentItemProgressData>),
+        ]);
         if (!isMounted) return;
+
+        if (curriculum.course) {
+          setCourse(curriculum.course);
+        }
+        const loadedUnits = curriculum.units || [];
         setUnits(loadedUnits);
 
-        const itemsMap: Record<string, UnitItemData[]> = {};
+        const itemsMap = curriculum.itemsByUnit || {};
+        setUnitItemsMap(itemsMap);
+
         let targetItem: UnitItemData | null = null;
         let targetUnit: UnitData | null = null;
 
         for (const u of loadedUnits) {
-          const items = await fetchItemsByUnit(u.id);
-          itemsMap[u.id] = items;
-          const matched = items.find((i) => i.id === itemId);
+          const matched = (itemsMap[u.id] || []).find((i) => i.id === itemId);
           if (matched) {
             targetItem = matched;
             targetUnit = u;
+            break;
           }
         }
 
-        if (!isMounted) return;
-        setUnitItemsMap(itemsMap);
-
-        // Fetch Student Progress (only for authenticated students)
-        let progressMap: Record<string, StudentItemProgressData> = {};
         if (currentUser?.id && currentRole === 'student') {
-          progressMap = await fetchStudentProgress(currentUser.id, courseId);
-          if (!isMounted) return;
           setStudentProgress(progressMap);
         }
 

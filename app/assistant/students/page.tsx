@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, Lock } from 'lucide-react';
 import StudentsManagementClient from '@/app/teacher/students/StudentsManagementClient';
 import { useAuth } from '@/context/AuthContext';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   hasAnyStudentPermission,
@@ -14,8 +14,21 @@ import {
 
 export default function AssistantStudentsPage() {
   const { currentUser } = useAuth();
-  const [loading, setLoading] = useState(true);
-  const [authorized, setAuthorized] = useState(false);
+  const isTeacherOverride = currentUser?.role === 'super_admin' || currentUser?.role === 'teacher';
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const initialAuthorized = isTeacherOverride
+    ? true
+    : cachedAssistant?.success && cachedAssistant.data
+    ? hasAnyStudentPermission(
+        normalizeAssistantPermissions(
+          cachedAssistant.data.permissions as Record<string, any>,
+          cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+        ).studentPermissions
+      )
+    : false;
+
+  const [loading, setLoading] = useState(() => !isTeacherOverride && !cachedAssistant?.success);
+  const [authorized, setAuthorized] = useState(initialAuthorized);
 
   useEffect(() => {
     let isMounted = true;
@@ -30,7 +43,7 @@ export default function AssistantStudentsPage() {
           return;
         }
 
-        const res = await fetchMyAssistantProfileServerAction();
+        const res = await fetchMyAssistantProfileCached();
         if (!isMounted) return;
 
         if (!res.success || !res.data || res.data.isActive === false) {

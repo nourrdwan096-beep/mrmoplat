@@ -20,9 +20,16 @@ import {
   Plus
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { fetchStudents, StudentProfile } from '@/lib/studentService';
-import { fetchAllCourses, CourseData } from '@/lib/academicService';
-import { fetchCourseCodes, fetchTeacherNotes, TeacherNoteData, ActivationCodeData } from '@/lib/teacherService';
+import { fetchStudents, getCachedStudentsSnapshot, StudentProfile } from '@/lib/studentService';
+import { fetchAllCourses, getCachedCoursesSnapshot, CourseData } from '@/lib/academicService';
+import {
+  fetchCourseCodes,
+  fetchTeacherNotes,
+  getCachedCourseCodesSnapshot,
+  getCachedTeacherNotesSnapshot,
+  TeacherNoteData,
+  ActivationCodeData,
+} from '@/lib/teacherService';
 
 const DASHBOARD_CARDS = [
   {
@@ -83,15 +90,20 @@ const DASHBOARD_CARDS = [
 
 export default function TeacherDashboard() {
   const { currentUser } = useAuth();
-  const [loading, setLoading] = useState(true);
-  const [students, setStudents] = useState<StudentProfile[]>([]);
-  const [courses, setCourses] = useState<CourseData[]>([]);
-  const [codes, setCodes] = useState<ActivationCodeData[]>([]);
-  const [notes, setNotes] = useState<TeacherNoteData[]>([]);
+  const cachedStudents = getCachedStudentsSnapshot();
+  const cachedCourses = getCachedCoursesSnapshot();
+  const cachedCodes = getCachedCourseCodesSnapshot();
+  const cachedNotes = getCachedTeacherNotesSnapshot();
+  const hasWarmCache = Boolean(cachedStudents && cachedCourses && cachedCodes && cachedNotes);
+
+  const [loading, setLoading] = useState(!hasWarmCache);
+  const [students, setStudents] = useState<StudentProfile[]>(() => cachedStudents || []);
+  const [courses, setCourses] = useState<CourseData[]>(() => cachedCourses || []);
+  const [codes, setCodes] = useState<ActivationCodeData[]>(() => cachedCodes || []);
+  const [notes, setNotes] = useState<TeacherNoteData[]>(() => cachedNotes || []);
 
   useEffect(() => {
     async function loadDashboardRealData() {
-      setLoading(true);
       try {
         const [studentsData, coursesData, codesData, notesData] = await Promise.all([
           fetchStudents(),

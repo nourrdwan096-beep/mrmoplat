@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, Lock } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import StaffSupportDashboard from '@/components/support/StaffSupportDashboard';
-import { fetchMyAssistantProfileServerAction } from '@/app/actions/assistantActions';
+import { fetchMyAssistantProfileCached, getCachedAssistantProfileSnapshot } from '@/lib/assistantProfileClient';
 import {
   AssistantPermissionsConfig,
   normalizeAssistantPermissions,
@@ -13,11 +13,34 @@ import {
 
 export default function AssistantSupportPage() {
   const { currentUser, currentRole } = useAuth();
-  const [loading, setLoading] = useState(true);
-  const [authorized, setAuthorized] = useState(false);
-  const [allowedTypes, setAllowedTypes] = useState<Array<'academic' | 'technical'>>([]);
-  const [assignedCourseIds, setAssignedCourseIds] = useState<string[]>([]);
-  const [canManageAllCourses, setCanManageAllCourses] = useState(true);
+  const isTeacherOverride = currentRole === 'super_admin' || currentRole === 'teacher';
+  const cachedAssistant = !isTeacherOverride ? getCachedAssistantProfileSnapshot() : undefined;
+  const cachedPerms =
+    cachedAssistant?.success && cachedAssistant.data && cachedAssistant.data.isActive !== false
+      ? normalizeAssistantPermissions(
+          cachedAssistant.data.permissions as Record<string, any>,
+          cachedAssistant.data.permissions as Partial<AssistantPermissionsConfig>
+        )
+      : null;
+
+  const initialTypes: Array<'academic' | 'technical'> = isTeacherOverride
+    ? ['academic', 'technical']
+    : [
+        ...(cachedPerms?.canHandleAcademicSupport ? (['academic'] as const) : []),
+        ...(cachedPerms?.canHandleTechnicalSupport ? (['technical'] as const) : []),
+      ];
+
+  const [loading, setLoading] = useState(() => !isTeacherOverride && !cachedPerms);
+  const [authorized, setAuthorized] = useState(
+    () => isTeacherOverride || initialTypes.length > 0
+  );
+  const [allowedTypes, setAllowedTypes] = useState<Array<'academic' | 'technical'>>(initialTypes);
+  const [assignedCourseIds, setAssignedCourseIds] = useState<string[]>(
+    () => cachedPerms?.assignedCourseIds || []
+  );
+  const [canManageAllCourses, setCanManageAllCourses] = useState<boolean>(
+    () => isTeacherOverride || Boolean(cachedPerms?.canManageAllCourses ?? true)
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -33,7 +56,7 @@ export default function AssistantSupportPage() {
           return;
         }
 
-        const res = await fetchMyAssistantProfileServerAction();
+        const res = await fetchMyAssistantProfileCached();
         if (!isMounted) return;
 
         if (!res.success || !res.data || res.data.isActive === false) {
