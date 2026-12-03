@@ -141,7 +141,7 @@ export default function Navbar({ onOpenLogin, onOpenRegister }: NavbarProps) {
               className="px-2.5 py-2 text-[13px] font-bold rounded-xl text-slate-700 dark:text-slate-200 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-white dark:hover:bg-slate-800 transition-all flex items-center gap-1.5"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-violet-500" />
-              <span>السياسات والضوابط</span>
+              <span>شروط السياسات والاستخدام</span>
             </Link>
 
             <Link
@@ -246,7 +246,7 @@ export default function Navbar({ onOpenLogin, onOpenRegister }: NavbarProps) {
             >
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-violet-500" />
-                <span>سياسات وضوابط المنصة</span>
+                <span>شروط السياسات والاستخدام</span>
               </div>
             </Link>
             <Link

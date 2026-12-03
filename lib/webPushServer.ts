@@ -301,7 +301,7 @@ export async function getOrCreateVapidKeys(): Promise<StoredVapidKeys> {
         .select('id, details')
         .eq('target_entity', VAPID_ENTITY)
         .eq('action_type', 'VAPID_KEYS')
-        .order('created_at', { ascending: false })
+        .order('created_at', { ascending: true })
         .limit(1);
 
       const stored = existingRows?.[0]?.details;
@@ -506,6 +506,49 @@ export async function getUserPushSubscriptionCount(userId: string): Promise<numb
   }
 }
 
+export async function isEndpointRegisteredForUser(
+  userId: string,
+  endpoint?: string
+): Promise<{ count: number; endpointRegistered: boolean }> {
+  try {
+    const { data } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id, details')
+      .eq('target_entity', SUBSCRIPTION_ENTITY)
+      .eq('target_id', userId);
+
+    const rows = data || [];
+    const epClean = (endpoint || '').trim();
+    const endpointRegistered = epClean
+      ? rows.some((r: any) => (r.details?.endpoint || '').trim() === epClean)
+      : rows.length > 0;
+    return { count: rows.length, endpointRegistered };
+  } catch {
+    return { count: 0, endpointRegistered: false };
+  }
+}
+
+/**
+ * Awaits outbound Web Push network delivery inside Server Actions & API Routes
+ * with a bounded timeout so Next.js never drops pending fetch requests prematurely.
+ */
+export async function dispatchPushSafely<T>(
+  pushPromise: Promise<T>,
+  timeoutMs = 4500
+): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+    });
+    return await Promise.race([pushPromise.catch(() => null), timeoutPromise]);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function deliverToSubscriptionRows(
   rows: Array<{ id: string; details: any }>,
   payload: WebPushPayload
@@ -563,7 +606,7 @@ async function deliverToSubscriptionRows(
             Authorization: authHeader,
             'Content-Type': 'application/octet-stream',
             'Content-Encoding': 'aes128gcm',
-            TTL: '86400',
+            TTL: '604800',
             Urgency: 'high',
           },
           body: encryptedBody.buffer.slice(
@@ -574,10 +617,18 @@ async function deliverToSubscriptionRows(
 
         if (response.ok) {
           sent += 1;
-        } else if (response.status === 404 || response.status === 410) {
+        } else if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 404 ||
+          response.status === 410
+        ) {
+          const errText = await response.text().catch(() => '');
+          console.warn('webpush removing invalid/expired endpoint:', response.status, errText.slice(0, 140));
           staleIds.push(row.id);
         } else {
-          console.warn('webpush delivery non-fatal warning:', response.status);
+          const errText = await response.text().catch(() => '');
+          console.warn('webpush delivery non-fatal warning:', response.status, errText.slice(0, 140));
         }
       } catch (err: any) {
         console.warn('webpush delivery non-fatal warning:', err?.message || err);

@@ -8,7 +8,7 @@ import {
   parseSupportAttachments,
   serializeSupportAttachments,
 } from '@/lib/supportAttachments';
-import { sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
+import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -416,29 +416,31 @@ export async function POST(req: NextRequest) {
     const pushTitle = `تذكرة دعم ${typeLabel} جديدة (#${ticketNumber})`;
     const pushBody = `${studentLabel} (${courseLabel}): ${cleanSubject}`;
 
-    Promise.allSettled([
-      sendPushToUsers([TEACHER_ID], {
-        title: pushTitle,
-        body: pushBody,
-        url: `/teacher/support?ticketId=${newTicketId}`,
-        tag: `support_ticket_${newTicketId}`,
-        requireInteraction: priority === 'urgent' || priority === 'high',
-      }),
-      sendPushToStaff(
-        {
+    await dispatchPushSafely(
+      Promise.allSettled([
+        sendPushToUsers([TEACHER_ID], {
           title: pushTitle,
           body: pushBody,
-          url: `/assistant/support?ticketId=${newTicketId}`,
+          url: `/teacher/support?ticketId=${newTicketId}`,
           tag: `support_ticket_${newTicketId}`,
           requireInteraction: priority === 'urgent' || priority === 'high',
-        },
-        {
-          includeTeacher: false,
-          requiredSupportType: finalType,
-          courseId: validCourseId,
-        }
-      ),
-    ]).catch(() => {});
+        }),
+        sendPushToStaff(
+          {
+            title: pushTitle,
+            body: pushBody,
+            url: `/assistant/support?ticketId=${newTicketId}`,
+            tag: `support_ticket_${newTicketId}`,
+            requireInteraction: priority === 'urgent' || priority === 'high',
+          },
+          {
+            includeTeacher: false,
+            requiredSupportType: finalType,
+            courseId: validCourseId,
+          }
+        ),
+      ])
+    );
 
     return NextResponse.json({ success: true, ticket: formatted });
   } catch (err: any) {
@@ -531,29 +533,38 @@ export async function PATCH(req: NextRequest) {
     const enrolledMap = await fetchEnrolledCoursesByStudentMap([updated.student_id]);
     const formatted = formatTicket(updated, enrolledMap);
 
-    // Notify assigned assistant or student when resolved
+    // Notify assigned assistant or student when resolved (awaited safely)
+    const patchPushes: Promise<unknown>[] = [];
     if (resolvedAssignedAssistantId) {
-      sendPushToStaff(
-        {
-          title: `تم تكليفك بتذكرة دعم #${updated.ticket_number} 📋`,
-          body: `${formatted.studentName}: ${updated.subject}`,
-          url: `/assistant/support?ticketId=${updated.id}`,
-          tag: `support_assign_${updated.id}_${resolvedAssignedAssistantId}`,
-        },
-        {
-          includeTeacher: false,
-          specificAssistantId: resolvedAssignedAssistantId,
-        }
-      ).catch(() => {});
+      patchPushes.push(
+        sendPushToStaff(
+          {
+            title: `تم تكليفك بتذكرة دعم #${updated.ticket_number} 📋`,
+            body: `${formatted.studentName}: ${updated.subject}`,
+            url: `/assistant/support?ticketId=${updated.id}`,
+            tag: `support_assign_${updated.id}_${resolvedAssignedAssistantId}`,
+          },
+          {
+            includeTeacher: false,
+            specificAssistantId: resolvedAssignedAssistantId,
+          }
+        )
+      );
     }
 
     if (status === 'resolved' && updated.student_id) {
-      sendPushToUsers([updated.student_id], {
-        title: `تم حل تذكرة الدعم #${updated.ticket_number} ✅`,
-        body: `أصبح وضع تذكرتك "${updated.subject}" الآن: تم الحل.`,
-        url: `/student/support?ticketId=${updated.id}`,
-        tag: `support_resolved_${updated.id}`,
-      }).catch(() => {});
+      patchPushes.push(
+        sendPushToUsers([updated.student_id], {
+          title: `تم حل تذكرة الدعم #${updated.ticket_number} ✅`,
+          body: `أصبح وضع تذكرتك "${updated.subject}" الآن: تم الحل.`,
+          url: `/student/support?ticketId=${updated.id}`,
+          tag: `support_resolved_${updated.id}`,
+        })
+      );
+    }
+
+    if (patchPushes.length > 0) {
+      await dispatchPushSafely(Promise.allSettled(patchPushes));
     }
 
     return NextResponse.json({ success: true, ticket: formatted });

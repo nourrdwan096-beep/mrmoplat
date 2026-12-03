@@ -177,12 +177,14 @@ export default function NotificationBell() {
 
   useEffect(() => {
     if (!currentUser?.id) return;
-    if (getDeviceNotificationPermission() === 'granted') {
+    const perm = getDeviceNotificationPermission();
+    setDevicePermission(perm);
+    if (perm === 'granted') {
       syncDevicePushSubscription(currentUser.id)
         .then((ok) => setPushLinked(ok))
         .catch(() => {});
     }
-  }, [currentUser?.id]);
+  }, [currentUser?.id, isOpen]);
 
   const loadNotifications = useCallback(async () => {
     if (!currentUser?.id) return;
@@ -300,8 +302,13 @@ export default function NotificationBell() {
       const granted = await requestDeviceNotificationPermission(currentUser?.id);
       setDevicePermission(getDeviceNotificationPermission());
       if (granted) {
-        showToast('تم تفعيل إشعارات جهازك بنجاح! 🔔');
+        if (currentUser?.id) {
+          const synced = await syncDevicePushSubscription(currentUser.id);
+          setPushLinked(synced);
+        }
+        showToast('تم تفعيل إشعارات الخلفية لجهازك بنجاح! 🔔');
       } else {
+        setPushLinked(false);
         showToast('لم يتم منح الإذن من المتصفح');
       }
     } finally {
@@ -484,13 +491,7 @@ export default function NotificationBell() {
                             </span>
                           ) : (
                             <button
-                              onClick={async () => {
-                                await handleEnableDeviceNotifications();
-                                if (currentUser?.id) {
-                                  const ok = await syncDevicePushSubscription(currentUser.id);
-                                  setPushLinked(ok);
-                                }
-                              }}
+                              onClick={handleEnableDeviceNotifications}
                               disabled={isActivatingDevice}
                               className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black shadow-sm shrink-0 transition-all active:scale-95 disabled:opacity-50 flex items-center gap-1"
                             >

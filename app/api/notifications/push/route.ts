@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/serverAuth';
+import { verifyPendingPushBindToken } from '@/lib/sessionCrypto';
+import { supabaseAdmin } from '@/lib/supabaseServer';
 import {
   getPublicVapidKey,
-  getUserPushSubscriptionCount,
+  isEndpointRegisteredForUser,
   isValidPushSubscription,
   removeUserPushSubscription,
   saveUserPushSubscription,
@@ -11,6 +13,43 @@ import {
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+async function resolvePushPrincipal(body: any): Promise<{
+  userId: string;
+  role: 'student' | 'teacher' | 'assistant' | 'super_admin';
+  isPendingStudent: boolean;
+} | null> {
+  const session = await getServerSession();
+  if (session) {
+    return {
+      userId: session.id,
+      role: session.role,
+      isPendingStudent: session.status === 'pending_review',
+    };
+  }
+
+  const rawPendingToken = typeof body?.pendingPushToken === 'string' ? body.pendingPushToken.trim() : '';
+  if (!rawPendingToken) return null;
+
+  const tokenPayload = await verifyPendingPushBindToken(rawPendingToken);
+  if (!tokenPayload?.studentId) return null;
+
+  const { data: profile } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, status')
+    .eq('id', tokenPayload.studentId)
+    .maybeSingle();
+
+  if (!profile || profile.status === 'banned' || profile.status === 'rejected') {
+    return null;
+  }
+
+  return {
+    userId: profile.id,
+    role: 'student',
+    isPendingStudent: profile.status === 'pending_review',
+  };
+}
 
 export async function GET() {
   try {
@@ -31,23 +70,29 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession();
-    if (!session) {
+    const body = await req.json().catch(() => ({}));
+    const principal = await resolvePushPrincipal(body);
+
+    if (!principal) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized' },
         { status: 401 }
       );
     }
 
-    const body = await req.json().catch(() => ({}));
     const action = body?.action;
 
     if (action === 'status') {
-      const count = await getUserPushSubscriptionCount(session.id);
+      const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : undefined;
+      const { count, endpointRegistered } = await isEndpointRegisteredForUser(
+        principal.userId,
+        endpoint
+      );
       return NextResponse.json({
         success: true,
         subscribedCount: count,
         isSubscribed: count > 0,
+        endpointRegistered,
       });
     }
 
@@ -61,8 +106,8 @@ export async function POST(req: NextRequest) {
       }
 
       const ok = await saveUserPushSubscription({
-        userId: session.id,
-        role: session.role,
+        userId: principal.userId,
+        role: principal.role,
         subscription,
         platform: typeof body?.platform === 'string' ? body.platform : 'web',
         userAgent: req.headers.get('user-agent') || '',
@@ -83,21 +128,27 @@ export async function POST(req: NextRequest) {
 
     if (action === 'unsubscribe') {
       const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : undefined;
-      await removeUserPushSubscription(session.id, endpoint);
+      await removeUserPushSubscription(principal.userId, endpoint);
       return NextResponse.json({ success: true });
     }
 
     if (action === 'test') {
-      const result = await sendPushToUsers([session.id], {
-        title: 'اختبار إشعارات الخلفية • منصة مستر محمد رضوان 🔔',
-        body: 'رائع! جهازك الآن يستقبل التنبيهات الفورية من السيرفر حتى لو كان المتصفح مغلقاً.',
-        url:
-          session.role === 'teacher' || session.role === 'super_admin'
-            ? '/teacher'
-            : session.role === 'assistant'
-            ? '/assistant'
-            : '/student',
+      const result = await sendPushToUsers([principal.userId], {
+        title: principal.isPendingStudent
+          ? 'تم تفعيل إشعارات القبول بنجاح 🔔'
+          : 'اختبار إشعارات الخلفية • منصة مستر محمد رضوان 🔔',
+        body: principal.isPendingStudent
+          ? 'ممتاز! سيصلك إشعار فوري على جهازك فور اعتماد وقبول حسابك من مستر محمد رضوان حتى لو كان التطبيق مغلقاً.'
+          : 'رائع! جهازك الآن يستقبل التنبيهات الفورية من السيرفر حتى لو كان المتصفح أو التطبيق مغلقاً.',
+        url: principal.isPendingStudent
+          ? '/login'
+          : principal.role === 'teacher' || principal.role === 'super_admin'
+          ? '/teacher'
+          : principal.role === 'assistant'
+          ? '/assistant'
+          : '/student',
         tag: `test_push_${Date.now()}`,
+        requireInteraction: principal.isPendingStudent,
       });
 
       return NextResponse.json({

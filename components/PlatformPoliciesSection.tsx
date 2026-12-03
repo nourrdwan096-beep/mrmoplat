@@ -30,15 +30,15 @@ export default function PlatformPoliciesSection() {
         <div className="text-center max-w-3xl mx-auto mb-14 space-y-4">
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-violet-100 dark:bg-violet-950/60 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 text-xs font-black shadow-sm">
             <ShieldCheck className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-            <span>ميثاق الأمان واللوائح الأكاديمية الصارمة</span>
+            <span>شروط السياسات والاستخدام المعتمدة</span>
           </div>
 
           <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">
-            سياسات وضوابط المنصة التعليمية
+            شروط السياسات والاستخدام
           </h2>
 
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 font-semibold leading-relaxed">
-            تم إرساء هذه اللوائح الأكاديمية والتقنية لتوفير بيئة تعليمية فائقة الأمان والجودة تضمن حقوق الطالب والملكية الفكرية للمعلم.
+            وثيقة رسمية تنظم حقوق وواجبات الطالب، وآليات حماية البيانات الشخصية من التسريب، وضوابط تتبع السيريال الرقمي لحماية المحتوى التعليمي.
           </p>
         </div>
 
@@ -76,26 +76,26 @@ export default function PlatformPoliciesSection() {
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 text-xs font-black text-violet-600 dark:text-violet-400">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>بند ملزم ومؤمن برمجياً</span>
+                  <span>بند موثق ومفعل برمجياً</span>
                 </div>
               </motion.div>
             );
           })}
         </div>
 
-        {/* Master CTA Banner to Open Full Policy Charter */}
+        {/* Master CTA Banner to Open Full White-Paper Terms Document */}
         <div className="bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-700 rounded-3xl sm:rounded-[2.5rem] p-6 sm:p-10 text-white shadow-2xl relative overflow-hidden flex flex-col lg:flex-row items-center justify-between gap-6">
           <div className="absolute top-0 right-0 w-80 h-80 bg-white/10 rounded-full blur-3xl pointer-events-none" />
           
           <div className="relative z-10 space-y-2 text-center lg:text-right max-w-2xl">
             <div className="inline-flex items-center gap-2 bg-amber-400/20 text-amber-200 px-3 py-1 rounded-full text-xs font-black border border-amber-300/30">
-              <Sparkles className="w-3.5 h-3.5" /> ميثاق السياسات الكامل (٨ بنود معتمدة)
+              <Sparkles className="w-3.5 h-3.5" /> الوثيقة الكاملة (٨ مواد رسمية معتمدة)
             </div>
             <h3 className="text-2xl sm:text-3xl font-black text-white">
-              اطّلع على الميثاق الأمني والأكاديمي الشامل
+              اطّلع على وثيقة شروط السياسات والاستخدام كاملة
             </h3>
             <p className="text-xs sm:text-sm text-violet-100 font-medium leading-relaxed">
-              تعرّف على كافة التفاصيل الخاصة بضوابط الأجهزة، الاشتراك في عدة كورسات، تأمين المحاضرات، ونظام التقييم والامتحانات لضمان تجربة تعليمية متميزة.
+              تعرّف على البنود القانونية والتقنية لتتبع السيريال الرقمي وحماية بياناتك من التسريب، وتأمين الفيديوهات ونظام الامتحانات قبل التسجيل.
             </p>
           </div>
 
@@ -105,7 +105,7 @@ export default function PlatformPoliciesSection() {
               className="w-full sm:w-auto px-8 py-4 bg-white text-violet-700 hover:bg-violet-50 font-black rounded-2xl text-sm shadow-xl hover:scale-105 active:scale-95 transition-all flex items-center justify-center gap-2.5"
             >
               <FileText className="w-5 h-5 text-violet-600" />
-              <span>الاطلاع على الوثيقة الرسمية كاملة</span>
+              <span>قراءة شروط السياسات والاستخدام كاملة</span>
               <ArrowLeft className="w-4 h-4" />
             </Link>
           </div>

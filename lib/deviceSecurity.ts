@@ -220,9 +220,17 @@ export interface PhysicalHardwareProfile {
   gpuSummary: string;
   timezone: string;
   hardwareCoreId: string;
+  deviceSerial: string;
   hardwareFingerprint: string;
   displayName: string;
   browserName: string;
+}
+
+export function computeDeviceSerialCode(hardwareCoreId: string, auxiliarySeed?: string): string {
+  const cleanCore = (hardwareCoreId || 'MR_PHY_UNKNOWN').trim();
+  const cleanAux = (auxiliarySeed || cleanCore).trim();
+  const digest = hashString(`${cleanCore}::SERIAL::${cleanAux}`).toUpperCase().slice(0, 10);
+  return `SN-MR-${digest}`;
 }
 
 /**
@@ -241,6 +249,7 @@ export function getPhysicalHardwareProfile(): PhysicalHardwareProfile {
       gpuSummary: 'SERVER',
       timezone: 'UTC',
       hardwareCoreId: 'MR_PHY_SERVER',
+      deviceSerial: 'SN-MR-SERVER0000',
       hardwareFingerprint: 'DEV-SERVER',
       displayName: 'بيئة السيرفر',
       browserName: 'Server',
@@ -327,6 +336,7 @@ export function getPhysicalHardwareProfile(): PhysicalHardwareProfile {
   ].join('::');
 
   const hardwareCoreId = `MR_PHY_${hashString(coreSeed).toUpperCase()}`;
+  const deviceSerial = computeDeviceSerialCode(hardwareCoreId, `${os}::${gpuCore}::${physMax}x${physMin}`);
 
   // 5. Persistent browser installation token (for multi-layer recovery & hardware ban defense)
   const hardwareFingerprint = getPersistentUniqueDeviceToken();
@@ -341,6 +351,7 @@ export function getPhysicalHardwareProfile(): PhysicalHardwareProfile {
     gpuSummary: gpuCore,
     timezone,
     hardwareCoreId,
+    deviceSerial,
     hardwareFingerprint,
     displayName,
     browserName,
@@ -647,6 +658,7 @@ export async function getStrictDeviceFingerprint(): Promise<string> {
 export interface DeviceContextPayload {
   primaryFingerprint: string;
   hardwareCoreId: string;
+  deviceSerial: string;
   candidateFingerprints: string[];
   name: string;
   browser: string;
@@ -662,6 +674,7 @@ export interface DeviceContextPayload {
 export interface StrictDeviceIdentity {
   primaryFingerprint: string;
   hardwareCoreId: string;
+  deviceSerial: string;
   candidateFingerprints: string[];
   hardwareSignature?: string;
   isLocallyLocked: boolean;
@@ -680,6 +693,7 @@ export async function getStrictDeviceIdentity(): Promise<StrictDeviceIdentity> {
     return {
       primaryFingerprint: 'SERVER',
       hardwareCoreId: 'MR_PHY_SERVER',
+      deviceSerial: 'SN-MR-SERVER0000',
       candidateFingerprints: [],
       hardwareSignature: 'MR_HW_SERVER',
       isLocallyLocked: false,
@@ -768,9 +782,11 @@ export async function getStrictDeviceIdentity(): Promise<StrictDeviceIdentity> {
     }
   } catch {}
 
+  const serial = computeDeviceSerialCode(profile.hardwareCoreId, hardwareSignature);
   return {
     primaryFingerprint: primaryFp,
     hardwareCoreId: profile.hardwareCoreId,
+    deviceSerial: serial,
     candidateFingerprints: Array.from(candidateSet).filter(Boolean),
     hardwareSignature,
     isLocallyLocked,
@@ -787,6 +803,7 @@ export async function getDeviceContextPayload(): Promise<DeviceContextPayload> {
     return {
       primaryFingerprint: 'SERVER',
       hardwareCoreId: 'MR_PHY_SERVER',
+      deviceSerial: 'SN-MR-SERVER0000',
       candidateFingerprints: [],
       name: 'بيئة السيرفر',
       browser: 'Server',
@@ -804,6 +821,7 @@ export async function getDeviceContextPayload(): Promise<DeviceContextPayload> {
   return {
     primaryFingerprint: identity.primaryFingerprint,
     hardwareCoreId: profile.hardwareCoreId,
+    deviceSerial: identity.deviceSerial || profile.deviceSerial,
     candidateFingerprints: identity.candidateFingerprints,
     name: profile.displayName,
     browser: profile.browserName,
@@ -1024,6 +1042,7 @@ export async function registerOrVerifyStudentCourseDevice(
         name: ctx.name,
         browser: ctx.browser,
         hardwareCoreId: ctx.hardwareCoreId,
+        deviceSerial: ctx.deviceSerial,
         candidateFingerprints: ctx.candidateFingerprints,
         os: ctx.os,
         deviceType: ctx.deviceType,

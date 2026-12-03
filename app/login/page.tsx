@@ -8,10 +8,15 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Mail, Lock, LogIn, ArrowRight, Clock, CheckCircle2, Phone, RefreshCw,
   Eye, EyeOff, ShieldCheck, KeyRound, MessageCircle, AlertTriangle, Languages,
-  Check, X, Sparkles
+  Check, X, Sparkles, Bell
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { normalizeEasternArabicDigits, analyzePasswordScript } from '@/lib/utils';
+import {
+  savePendingPushToken,
+  requestPendingStudentPushPermission,
+  needsIosHomeScreenInstallForPush,
+} from '@/lib/notificationsService';
 import PWAInstallButton from '@/components/PWAInstallButton';
 
 type ForgotStep = 'identify' | 'waiting_approval' | 'set_new_password' | 'completed';
@@ -26,6 +31,9 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [pendingStudent, setPendingStudent] = useState<any>(null);
+  const [pendingPushToken, setPendingPushToken] = useState<string>('');
+  const [pendingPushState, setPendingPushState] = useState<'idle' | 'loading' | 'active' | 'denied'>('idle');
+  const [pendingPushStatusNote, setPendingPushStatusNote] = useState<string>('');
 
   const [showOtp, setShowOtp] = useState(false);
   const [otpCode, setOtpCode] = useState('');
@@ -347,6 +355,13 @@ export default function LoginPage() {
       } else {
         if (res.isPending) {
           setPendingStudent(res.student || { email: formData.email });
+          const tok = (res as any).pendingPushToken ? String((res as any).pendingPushToken) : '';
+          setPendingPushToken(tok);
+          if (tok) {
+            savePendingPushToken(tok);
+          }
+          setPendingPushState('idle');
+          setPendingPushStatusNote('');
         } else {
           setError(res.message);
         }
@@ -382,6 +397,31 @@ export default function LoginPage() {
       setError(err.message || 'فشل التحقق من الرمز');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleActivatePendingPush = async () => {
+    if (!pendingPushToken) return;
+    setPendingPushState('loading');
+    setPendingPushStatusNote('');
+    const result = await requestPendingStudentPushPermission(pendingPushToken);
+    if (result.granted && result.synced) {
+      setPendingPushState('active');
+      setPendingPushStatusNote(
+        result.sent > 0
+          ? 'تم تفعيل إشعارات الخلفية وإرسال تنبيه تأكيد لجهازك! سيصلك إشعار قبول الحساب فور موافقة المعلم حتى عند إغلاق التطبيق.'
+          : 'تم ربط جهازك بإشعارات الخلفية بنجاح! سيصلك إشعار قبول الحساب فور موافقة المعلم.'
+      );
+    } else if (result.granted) {
+      setPendingPushState('idle');
+      setPendingPushStatusNote('تم منح إذن المتصفح، يُفضل تثبيت التطبيق بالأسفل لتفعيل قناة الخلفية الكاملة.');
+    } else {
+      setPendingPushState('denied');
+      setPendingPushStatusNote(
+        needsIosHomeScreenInstallForPush()
+          ? 'على الآيفون يرجى تثبيت التطبيق على الشاشة الرئيسية أولاً عبر زر المشاركة (Share) ثم تفعيل الإشعارات.'
+          : 'لم يتم السماح بالإشعارات في المتصفح؛ يمكنك تفعيلها من إعدادات الإذن بجانب شريط العنوان.'
+      );
     }
   };
 
@@ -909,7 +949,39 @@ export default function LoginPage() {
                     <p className="text-xs text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
                       تم استلام طلب تسجيلك بنجاح باسم <span className="text-amber-600 dark:text-amber-400 font-black">{pendingStudent.fullName || formData.email}</span> وجاري مراجعته وتفعيله من قبل مستر محمد رضوان.
                     </p>
-                    <div className="pt-2 flex flex-col sm:flex-row gap-2">
+
+                    {pendingPushToken && (
+                      <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-emerald-500/30 space-y-2">
+                        <button
+                          type="button"
+                          onClick={handleActivatePendingPush}
+                          disabled={pendingPushState === 'loading' || pendingPushState === 'active'}
+                          className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-80 text-white text-xs font-black flex items-center justify-center gap-2 transition-all shadow-sm"
+                        >
+                          <Bell className="w-4 h-4 shrink-0" />
+                          <span>
+                            {pendingPushState === 'loading'
+                              ? 'جاري ربط جهازك بإشعارات القبول...'
+                              : pendingPushState === 'active'
+                              ? 'تم تفعيل إشعار قبول الحساب على هذا الجهاز ✓'
+                              : 'فعّل إشعارات الخلفية ليصلك خبر قبول حسابك فوراً 🔔'}
+                          </span>
+                        </button>
+                        {pendingPushStatusNote && (
+                          <p
+                            className={`text-[11px] font-bold leading-relaxed ${
+                              pendingPushState === 'denied'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {pendingPushStatusNote}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="pt-1 flex flex-col sm:flex-row gap-2">
                       <Link
                         href="/register"
                         className="flex-1 py-2.5 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-sm"
@@ -1022,8 +1094,25 @@ export default function LoginPage() {
             )}
           </AnimatePresence>
 
-          <div className="mt-8 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
-            بتسجيلك الدخول، أنت توافق على سياسات وشروط المنصة · كلمات المرور مشفرة أحادياً لحماية خصوصيتك
+          {!isForgotMode && !showOtp && (
+            <PWAInstallButton
+              variant="card"
+              className="mt-6"
+              title="ثبّت تطبيق المنصة للطلاب الجدد والحاليين 📲"
+              subtitle="إذا أردت تحميل التطبيق اضغط هنا؛ ليتم تثبيت البرنامج على جهازك ويصلك إشعار قبول حسابك وتنبيهات الدروس والامتحانات فوراً حتى لو كان التطبيق مغلقاً."
+              buttonLabel="إذا أردت تحميل التطبيق اضغط هنا"
+            />
+          )}
+
+          <div className="mt-6 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+            بتسجيلك الدخول، أنت توافق على{' '}
+            <Link
+              href="/policies"
+              className="text-violet-600 dark:text-violet-400 hover:underline font-black"
+            >
+              شروط السياسات والاستخدام
+            </Link>{' '}
+            · كلمات المرور مشفرة أحادياً لحماية خصوصيتك
           </div>
         </div>
 

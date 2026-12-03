@@ -1472,7 +1472,7 @@ export default function StudentQuizSolver({
             {/* Security Charter & Strict Anti-Cheat Rules */}
             <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 p-5 sm:p-6 rounded-2xl text-right space-y-2.5">
               <h4 className="text-sm font-black text-amber-800 dark:text-amber-400 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4" /> ميثاق النزاهة الأكاديمية ونظام التايمر:
+                <AlertTriangle className="w-4 h-4" /> ضوابط النزاهة الأكاديمية ونظام التايمر:
               </h4>
               <ul className="text-xs font-bold text-amber-900 dark:text-amber-300 space-y-1.5 list-disc list-inside leading-relaxed">
                 <li>يبدأ العداد التنازلي ({assessmentDurationMinutes} دقيقة) فور الضغط على زر البدء.</li>

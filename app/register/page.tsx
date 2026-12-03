@@ -12,12 +12,22 @@ import {
 } from '@/app/actions/studentActions';
 import { 
   getStrictDeviceFingerprint, 
-  getStrictDeviceIdentity, 
+  getStrictDeviceIdentity,
+  getDeviceContextPayload,
   computeHardwareSignature,
   lockDevicePermanently,
   clearDeviceLock
 } from '@/lib/deviceSecurity';
 import { useAuth } from '@/context/AuthContext';
+import FormalTermsDocument from '@/components/FormalTermsDocument';
+import PWAInstallButton from '@/components/PWAInstallButton';
+import { PLATFORM_TERMS_VERSION } from '@/lib/policiesData';
+import {
+  savePendingPushToken,
+  getSavedPendingPushToken,
+  requestPendingStudentPushPermission,
+  needsIosHomeScreenInstallForPush,
+} from '@/lib/notificationsService';
 import { 
   ShieldCheck, 
   User, 
@@ -46,7 +56,8 @@ import {
   GraduationCap,
   RotateCcw,
   Eye,
-  EyeOff
+  EyeOff,
+  Bell
 } from 'lucide-react';
 import { 
   normalizeEasternArabicDigits, 
@@ -100,8 +111,12 @@ export default function RegisterPage() {
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatusInfo | null>(null);
   const [showNewAccountForm, setShowNewAccountForm] = useState(false);
   const [fingerprint, setFingerprint] = useState<string>('');
+  const [deviceSerial, setDeviceSerial] = useState<string>('');
   const [candidateFingerprints, setCandidateFingerprints] = useState<string[]>([]);
   const [hardwareSignature, setHardwareSignature] = useState<string>('');
+  const [pendingPushToken, setPendingPushToken] = useState<string>('');
+  const [pendingPushState, setPendingPushState] = useState<'idle' | 'loading' | 'active' | 'denied'>('idle');
+  const [pendingPushNote, setPendingPushNote] = useState<string>('');
 
   // OTP Verification state for students accepted with OTP
   const [otpInput, setOtpInput] = useState('');
@@ -148,6 +163,7 @@ export default function RegisterPage() {
         ]);
         if (isCancelled) return;
         setFingerprint(identity.primaryFingerprint);
+        if (identity.deviceSerial) setDeviceSerial(identity.deviceSerial);
         setCandidateFingerprints(identity.candidateFingerprints);
         if (hwSig) setHardwareSignature(hwSig);
 
@@ -172,6 +188,15 @@ export default function RegisterPage() {
           identity.studentId
         );
         if (isCancelled) return;
+
+        const incomingToken = (res as any).pendingPushToken ? String((res as any).pendingPushToken) : '';
+        if (incomingToken) {
+          setPendingPushToken(incomingToken);
+          savePendingPushToken(incomingToken);
+        } else {
+          const savedTok = getSavedPendingPushToken();
+          if (savedTok) setPendingPushToken(savedTok);
+        }
 
         if (res.isBanned || !res.canRegisterNew || res.hasApprovedAccounts || res.isRegistered) {
           setDeviceStatus(res as DeviceStatusInfo);
@@ -206,6 +231,7 @@ export default function RegisterPage() {
         computeHardwareSignature().catch(() => ''),
       ]);
       setFingerprint(identity.primaryFingerprint);
+      if (identity.deviceSerial) setDeviceSerial(identity.deviceSerial);
       setCandidateFingerprints(identity.candidateFingerprints);
       if (hwSig) setHardwareSignature(hwSig);
 
@@ -224,6 +250,12 @@ export default function RegisterPage() {
         identity.candidateFingerprints,
         identity.studentId
       );
+
+      const incomingToken = (res as any).pendingPushToken ? String((res as any).pendingPushToken) : '';
+      if (incomingToken) {
+        setPendingPushToken(incomingToken);
+        savePendingPushToken(incomingToken);
+      }
 
       if (res.isBanned || !res.canRegisterNew || res.hasApprovedAccounts || res.isRegistered) {
         setDeviceStatus(res as DeviceStatusInfo);
@@ -274,6 +306,32 @@ export default function RegisterPage() {
       setOtpError('حدث خطأ أثناء الاتصال بالخادم');
     } finally {
       setIsVerifyingOtp(false);
+    }
+  };
+
+  const handleEnablePendingPush = async () => {
+    const tokenToUse = pendingPushToken || getSavedPendingPushToken();
+    if (!tokenToUse) return;
+    setPendingPushState('loading');
+    setPendingPushNote('');
+    const result = await requestPendingStudentPushPermission(tokenToUse);
+    if (result.granted && result.synced) {
+      setPendingPushState('active');
+      setPendingPushNote(
+        result.sent > 0
+          ? 'تم تفعيل إشعارات الخلفية وإرسال رسالة تأكيد لجهازك! سيصلك إشعار قبول حسابك فور موافقة المعلم حتى عند إغلاق التطبيق.'
+          : 'تم ربط جهازك بإشعارات الخلفية بنجاح! سيصلك إشعار قبول حسابك فور موافقة المعلم.'
+      );
+    } else if (result.granted) {
+      setPendingPushState('idle');
+      setPendingPushNote('تم منح الإذن؛ ثبّت التطبيق بالأسفل لتفعيل استقبال الإشعارات حتى أثناء إغلاق المتصفح.');
+    } else {
+      setPendingPushState('denied');
+      setPendingPushNote(
+        needsIosHomeScreenInstallForPush()
+          ? 'على الآيفون يرجى إضافة التطبيق للشاشة الرئيسية عبر زر المشاركة (Share) أولاً ثم تفعيل الإشعارات.'
+          : 'لم يتم منح إذن الإشعارات من المتصفح؛ فعّل الإذن من أيقونة القفل بجانب شريط العنوان.'
+      );
     }
   };
 
@@ -490,17 +548,23 @@ export default function RegisterPage() {
     let fp = fingerprint;
     let candidates = candidateFingerprints;
     let hwSig = hardwareSignature;
+    let serial = deviceSerial;
+    let deviceInfoPayload: Awaited<ReturnType<typeof getDeviceContextPayload>> | undefined;
     try {
-      const [identity, computedSig] = await Promise.all([
+      const [identity, computedSig, ctxPayload] = await Promise.all([
         getStrictDeviceIdentity(),
         computeHardwareSignature().catch(() => ''),
+        getDeviceContextPayload().catch(() => undefined),
       ]);
       fp = identity.primaryFingerprint;
       candidates = identity.candidateFingerprints;
+      serial = ctxPayload?.deviceSerial || identity.deviceSerial || serial;
+      deviceInfoPayload = ctxPayload;
       if (computedSig) {
         hwSig = computedSig;
         setHardwareSignature(computedSig);
       }
+      if (serial) setDeviceSerial(serial);
       setFingerprint(fp);
       setCandidateFingerprints(candidates);
     } catch {
@@ -515,11 +579,23 @@ export default function RegisterPage() {
         fullName,
         avatarUrl: photoPreview,
         deviceFingerprint: fp,
+        deviceSerial: serial,
+        deviceInfo: deviceInfoPayload,
         candidateFingerprints: candidates,
         hardwareSignature: hwSig,
+        termsAccepted: true,
+        termsVersion: PLATFORM_TERMS_VERSION,
       });
 
       if (result.success) {
+        if ((result as any).pendingPushToken) {
+          const tok = String((result as any).pendingPushToken);
+          setPendingPushToken(tok);
+          savePendingPushToken(tok);
+        }
+        if ((result as any).deviceSerial) {
+          setDeviceSerial(String((result as any).deviceSerial));
+        }
         const studentRecord = {
           id: result.studentId || '',
           fullName,
@@ -635,7 +711,10 @@ export default function RegisterPage() {
                 <div>
                   <h1 className="text-xl font-black text-white">حالة تسجيل هذا الجهاز</h1>
                   <p className="text-xs text-slate-400 font-bold mt-0.5">
-                    معرف الحماية: {fingerprint ? `${fingerprint.substring(0, 16)}...` : 'موثق'}
+                    السيريال الموثق:{' '}
+                    <span className="font-mono text-emerald-400" dir="ltr">
+                      {deviceSerial || (fingerprint ? `${fingerprint.substring(0, 14)}...` : 'موثق')}
+                    </span>
                   </p>
                 </div>
               </div>
@@ -668,7 +747,7 @@ export default function RegisterPage() {
                     <span>تم حظر هذا الجهاز من التسجيل أو الدخول</span>
                   </div>
                   <p className="text-slate-300 text-sm font-bold leading-relaxed">
-                    تم حظر الجهاز نهائياً من قبل إدارة المنصة وفقاً للوائح الصارمة لمنع الحسابات الوهمية وسارقي البيانات.
+                    تم حظر الجهاز نهائياً من قبل إدارة المنصة وفقاً لشروط السياسات والاستخدام المعتمدة لمنع الحسابات الوهمية ومحاولات التسريب.
                     {deviceStatus.reason && (
                       <span className="block mt-2 text-rose-300">السبب المسجل: {deviceStatus.reason}</span>
                     )}
@@ -756,6 +835,42 @@ export default function RegisterPage() {
                     </Link>
                   </div>
                 )}
+
+                {(pendingPushToken || getSavedPendingPushToken()) && (
+                  <div className="p-4 bg-emerald-500/10 border border-emerald-500/35 rounded-2xl text-right space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={handleEnablePendingPush}
+                      disabled={pendingPushState === 'loading' || pendingPushState === 'active'}
+                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-80 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-600/20"
+                    >
+                      <Bell className="w-4 h-4 shrink-0" />
+                      <span>
+                        {pendingPushState === 'loading'
+                          ? 'جاري ربط الجهاز بإشعارات القبول...'
+                          : pendingPushState === 'active'
+                          ? 'تم تفعيل إشعار قبول الحساب على هذا الجهاز ✓'
+                          : 'تفعيل إشعار قبول الحساب حتى عند إغلاق التطبيق 🔔'}
+                      </span>
+                    </button>
+                    {pendingPushNote && (
+                      <p
+                        className={`text-xs font-bold leading-relaxed ${
+                          pendingPushState === 'denied' ? 'text-rose-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        {pendingPushNote}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <PWAInstallButton
+                  variant="card"
+                  title="ثبّت تطبيق المنصة على جهازك الآن 📲"
+                  subtitle="إذا أردت تحميل التطبيق اضغط هنا؛ ليتم تثبيت البرنامج على جهازك ويصلك إشعار قبول حسابك فور موافقة المعلم حتى لو كان التطبيق مغلقاً."
+                  buttonLabel="إذا أردت تحميل التطبيق اضغط هنا"
+                />
 
                 <div className="flex flex-col sm:flex-row gap-3 pt-1">
                   <button
@@ -934,12 +1049,55 @@ export default function RegisterPage() {
               طلب انضمامك الآن مسجل في قاعدة البيانات ومرفوع في لوحة تحكم <span className="text-emerald-400 font-black">مستر محمد رضوان</span> للمراجعة والتدقيق خلال <span className="text-amber-400 font-black">48 ساعة</span> كحد أقصى.
             </p>
 
-            <div className="p-4 bg-sky-500/10 rounded-2xl text-xs text-sky-300 font-bold mb-6 text-right border border-sky-500/30 flex items-start gap-3">
+            <div className="p-4 bg-sky-500/10 rounded-2xl text-xs text-sky-300 font-bold mb-5 text-right border border-sky-500/30 flex items-start gap-3">
               <ShieldCheck className="w-5 h-5 shrink-0 mt-0.5 text-sky-400" />
               <p className="leading-relaxed">
-                <span className="font-black text-white">توثيق الجهاز:</span> تم تسجيل وتوثيق سيريال هذا الجهاز وربطه بملفك الأكاديمي لدى إدارة المنصة بنجاح. يمكنك متابعة حالة الطلب في أي وقت أو عبر تسجيل الدخول.
+                <span className="font-black text-white">توثيق السيريال والبيانات:</span> تم تسجيل السيريال الرقمي لجهازك{' '}
+                {deviceSerial && (
+                  <span className="font-mono text-emerald-300 mx-1" dir="ltr">
+                    ({deviceSerial})
+                  </span>
+                )}
+                وتشفير بياناتك الخاصة وفق شروط السياسات والاستخدام المعتمدة.
               </p>
             </div>
+
+            {(pendingPushToken || getSavedPendingPushToken()) && (
+              <div className="p-4 bg-emerald-500/10 border border-emerald-500/35 rounded-2xl text-right space-y-2.5 mb-5">
+                <button
+                  type="button"
+                  onClick={handleEnablePendingPush}
+                  disabled={pendingPushState === 'loading' || pendingPushState === 'active'}
+                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-80 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-600/20"
+                >
+                  <Bell className="w-4 h-4 shrink-0" />
+                  <span>
+                    {pendingPushState === 'loading'
+                      ? 'جاري تفعيل إشعارات الخلفية...'
+                      : pendingPushState === 'active'
+                      ? 'تم تفعيل إشعار قبول الحساب بنجاح ✓'
+                      : 'فعّل إشعارات الخلفية ليصلك خبر قبول حسابك فوراً 🔔'}
+                  </span>
+                </button>
+                {pendingPushNote && (
+                  <p
+                    className={`text-xs font-bold leading-relaxed ${
+                      pendingPushState === 'denied' ? 'text-rose-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {pendingPushNote}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <PWAInstallButton
+              variant="card"
+              className="mb-5"
+              title="ثبّت التطبيق الآن ليصلك إشعار قبول حسابك 📲"
+              subtitle="إذا أردت تحميل التطبيق اضغط هنا؛ ليتم تثبيته على جهازك ويصلك إشعار القبول وتنبيهات الدروس فوراً حتى لو التطبيق مغلق."
+              buttonLabel="إذا أردت تحميل التطبيق اضغط هنا"
+            />
 
             <div className="p-4 bg-slate-950 rounded-2xl border border-slate-800 text-xs text-slate-400 font-bold mb-6 space-y-1">
               <p>رقم التواصل المباشر مع المعلم:</p>
@@ -973,7 +1131,7 @@ export default function RegisterPage() {
         <div className={`w-full ${step === 5 ? 'max-w-4xl mx-auto' : 'lg:w-1/2 max-w-2xl mx-auto'} flex flex-col justify-between p-6 sm:p-12 relative z-10 transition-all duration-500`}>
           
           {/* Top Header */}
-          <div className="flex items-center justify-between mb-8">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-8">
             <Link 
               href="/"
               className="flex items-center gap-2 px-4 py-2 bg-slate-900 rounded-full text-xs font-bold text-slate-300 hover:text-emerald-400 shadow-sm border border-slate-800 transition-colors"
@@ -982,11 +1140,14 @@ export default function RegisterPage() {
               <span>الرجوع للرئيسية</span>
             </Link>
 
-            {step > 0 && step < 5 && (
-              <div className="text-xs font-black text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-full border border-emerald-500/20">
-                الخطوة {step} من 4
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              <PWAInstallButton variant="compact" />
+              {step > 0 && step < 5 && (
+                <div className="text-xs font-black text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-full border border-emerald-500/20">
+                  الخطوة {step} من 4
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Teacher or Assistant Banner if logged in */}
@@ -1061,64 +1222,55 @@ export default function RegisterPage() {
           {/* Form Content */}
           <div className="flex-1 flex flex-col justify-center">
             
-            {/* STEP 0: Strict Policies */}
+            {/* STEP 0: Official Formal Policies & Terms Agreement */}
             {step === 0 && (
-              <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="w-12 h-12 bg-rose-500/20 text-rose-400 border border-rose-500/30 rounded-2xl flex items-center justify-center">
-                    <ShieldCheck className="w-6 h-6" />
+              <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-2xl flex items-center justify-center">
+                      <ShieldCheck className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h1 className="text-2xl sm:text-3xl font-black text-white">
+                        شروط السياسات والاستخدام المعتمدة
+                      </h1>
+                      <p className="text-xs text-slate-400 font-bold mt-1">
+                        الوثيقة الرسمية لمنصة Easy English — يرجى قراءة جميع المواد كاملة قبل الموافقة
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h1 className="text-2xl sm:text-3xl font-black text-white">
-                      شروط وسياسات التسجيل الصارمة
-                    </h1>
-                    <p className="text-xs text-slate-400 font-bold mt-1">يرجى قراءة ميثاق الأمان والالتزام بالمنصة</p>
-                  </div>
-                </div>
-                
-                <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 mb-6 shadow-xl space-y-4 max-h-[50vh] overflow-y-auto custom-scrollbar text-right">
-                  <p className="text-xs font-bold text-slate-400 leading-relaxed">
-                    مرحباً بك في منصة Easy English مع مستر محمد رضوان. لضمان أقصى معايير الأمان والجدية، يرجى قراءة الشروط التالية والموافقة عليها:
-                  </p>
-                  <ul className="space-y-4">
-                    <li className="flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-full bg-sky-500/20 text-sky-400 border border-sky-500/40 flex items-center justify-center shrink-0 mt-0.5 text-xs font-black">1</div>
-                      <p className="text-xs sm:text-sm font-bold text-slate-200 leading-relaxed">
-                        <span className="text-sky-400 font-black">توثيق سيريال الجهاز:</span> يتم توثيق البصمة والسيريال الرقمي لهذا الجهاز وربطه بملف الطالب وسجلاته لدى إدارة المنصة لضمان الشفافية ومكافحة الحسابات الوهمية.
-                      </p>
-                    </li>
-                    <li className="flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center shrink-0 mt-0.5 text-xs font-black">2</div>
-                      <p className="text-xs sm:text-sm font-bold text-slate-200 leading-relaxed">
-                        <span className="text-emerald-400 font-black">أمان البيانات:</span> احتفظ بالبريد الإلكتروني وكلمة المرور الخاصة بك في مكان آمن، فهما وسيلتك الأساسية للدخول والمتابعة.
-                      </p>
-                    </li>
-                    <li className="flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/40 flex items-center justify-center shrink-0 mt-0.5 text-xs font-black">3</div>
-                      <p className="text-xs sm:text-sm font-bold text-slate-200 leading-relaxed">
-                        <span className="text-blue-400 font-black">الاسم الحقيقي:</span> يجب إدخال الاسم الرباعي الحقيقي كما في الشهادات الرسمية. الحسابات الوهمية أو الأسماء العشوائية سيتم حظر أجهزتها فوراً.
-                      </p>
-                    </li>
-                    <li className="flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center justify-center shrink-0 mt-0.5 text-xs font-black">4</div>
-                      <p className="text-xs sm:text-sm font-bold text-slate-200 leading-relaxed">
-                        <span className="text-amber-400 font-black">فترة التدقيق:</span> خلال فترة المراجعة (48 ساعة)، يتم التحقق من بياناتك من قبل المعلم، ولا يمكن فتح المحتوى حتى يتم القبول والاعتماد الرسمي.
-                      </p>
-                    </li>
-                  </ul>
+                  <Link
+                    href="/policies"
+                    target="_blank"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-black text-emerald-400 transition-colors"
+                  >
+                    <span>قراءة في صفحة مستقلة</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </Link>
                 </div>
 
-                <label className="flex items-center gap-3 p-4 bg-slate-900 border border-slate-800 rounded-2xl cursor-pointer hover:bg-slate-850 transition-colors">
+                <div className="max-h-[54vh] overflow-y-auto custom-scrollbar rounded-3xl shadow-2xl">
+                  <FormalTermsDocument mode="compact" />
+                </div>
+
+                <label className="flex items-start sm:items-center gap-3 p-4 bg-slate-900 border-2 border-emerald-500/30 rounded-2xl cursor-pointer hover:bg-slate-800/80 transition-colors">
                   <input 
                     type="checkbox" 
                     checked={policiesAccepted}
                     onChange={(e) => setPoliciesAccepted(e.target.checked)}
-                    className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    className="w-5 h-5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer mt-0.5 sm:mt-0 shrink-0"
                   />
-                  <span className="text-xs sm:text-sm font-bold text-slate-200">
-                    لقد قرأت جميع السياسات والشروط الأمنية وأوافق عليها تماماً.
+                  <span className="text-xs sm:text-sm font-bold text-slate-100 leading-relaxed">
+                    لقد قرأت <strong className="text-emerald-400">شروط السياسات والاستخدام</strong> كاملة (إصدار {PLATFORM_TERMS_VERSION}) وأوافق تماماً على الالتزام بها وتوثيق سيريال جهازي لحماية المحتوى وتأمين بياناتي.
                   </span>
                 </label>
+
+                <PWAInstallButton
+                  variant="card"
+                  title="ثبّت تطبيق المنصة على جهازك الآن 📲"
+                  subtitle="إذا أردت تحميل التطبيق اضغط هنا؛ لتصلك إشعارات قبول حسابك وتنبيهات الدروس والامتحانات فوراً على جهازك حتى لو التطبيق مغلق."
+                  buttonLabel="إذا أردت تحميل التطبيق اضغط هنا"
+                />
               </div>
             )}
 

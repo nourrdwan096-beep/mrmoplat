@@ -56,8 +56,8 @@ export default function Footer() {
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-violet-950/60 border border-violet-800/80 hover:bg-violet-900 text-violet-300 text-xs font-bold transition-all group cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 text-violet-400 group-hover:scale-110 transition-transform" />
-                <span>ميثاق وسياسات المنصة</span>
-                <span className="text-[10px] bg-amber-400/20 text-amber-300 px-1.5 py-0.5 rounded font-black border border-amber-400/30">معتمدة</span>
+                <span>شروط السياسات والاستخدام</span>
+                <span className="text-[10px] bg-amber-400/20 text-amber-300 px-1.5 py-0.5 rounded font-black border border-amber-400/30">الوثيقة الرسمية</span>
               </Link>
             </div>
           </div>

@@ -76,8 +76,9 @@ export async function createAnnouncementServerAction(payload: {
     }
 
     if ((payload.isPublished ?? true) === true) {
-      import('@/lib/webPushServer')
-        .then(({ sendPushToFilteredStudents }) =>
+      try {
+        const { dispatchPushSafely, sendPushToFilteredStudents } = await import('@/lib/webPushServer');
+        await dispatchPushSafely(
           sendPushToFilteredStudents(
             { stage: payload.targetStage || null, grade: payload.targetGrade || null },
             {
@@ -87,8 +88,8 @@ export async function createAnnouncementServerAction(payload: {
               tag: `announcement_${data?.id || Date.now()}`,
             }
           )
-        )
-        .catch(() => {});
+        );
+      } catch {}
     }
 
     return { success: true, data };

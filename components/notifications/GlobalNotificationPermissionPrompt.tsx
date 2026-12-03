@@ -15,6 +15,7 @@ import {
   dispatchNewNotificationsToDevice,
   syncDevicePushSubscription,
   needsIosHomeScreenInstallForPush,
+  getSavedPendingPushToken,
 } from '@/lib/notificationsService';
 
 export default function GlobalNotificationPermissionPrompt() {
@@ -26,11 +27,16 @@ export default function GlobalNotificationPermissionPrompt() {
   const pollerRef = useRef<NodeJS.Timeout | null>(null);
   const originalTitleRef = useRef<string>('');
 
-  // 1. Auto-sync real PushSubscription whenever user already granted Notification permission
+  // 1. Auto-sync real PushSubscription whenever user (or pending student) already granted Notification permission
   useEffect(() => {
-    if (!currentUser?.id) return;
-    if (getDeviceNotificationPermission() === 'granted') {
+    if (getDeviceNotificationPermission() !== 'granted') return;
+    if (currentUser?.id) {
       syncDevicePushSubscription(currentUser.id).catch(() => {});
+      return;
+    }
+    const pendingToken = getSavedPendingPushToken();
+    if (pendingToken) {
+      syncDevicePushSubscription(undefined, false, pendingToken).catch(() => {});
     }
   }, [currentUser?.id]);
 
@@ -54,8 +60,15 @@ export default function GlobalNotificationPermissionPrompt() {
     const perm = getDeviceNotificationPermission();
     if (!iosNeedsPwa && perm !== 'default') {
       setNotificationPromptAnswered(currentUser?.id);
-      if (perm === 'granted' && currentUser?.id) {
-        syncDevicePushSubscription(currentUser.id).catch(() => {});
+      if (perm === 'granted') {
+        if (currentUser?.id) {
+          syncDevicePushSubscription(currentUser.id).catch(() => {});
+        } else {
+          const pendingToken = getSavedPendingPushToken();
+          if (pendingToken) {
+            syncDevicePushSubscription(undefined, false, pendingToken).catch(() => {});
+          }
+        }
       }
       return;
     }

@@ -1,8 +1,9 @@
 'use server';
 
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { normalizeEasternArabicDigits, cleanEgyptianPhone, maskEmail } from '@/lib/utils';
+import { normalizeEasternArabicDigits, cleanEgyptianPhone, maskEmail, maskPhone } from '@/lib/utils';
 import { hashPasswordSecure, verifyPasswordSecure, isPasswordHash } from '@/lib/passwordCrypto';
+import { signPendingPushBindToken } from '@/lib/sessionCrypto';
 import {
   getServerSession,
   requireStaffSession,
@@ -20,7 +21,7 @@ import {
   isTeacherEmail,
 } from '@/lib/serverAuth';
 import { normalizeAssistantPermissions } from '@/lib/assistantPermissions';
-import { sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
+import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
 const TEACHER_PUSH_ID = 'a0000000-0000-4000-8000-000000000001';
 
@@ -61,12 +62,12 @@ export async function getVerifiedSessionAction() {
   };
 }
 
-function toSafeDeviceAccount(p: any) {
+function toSafeDeviceAccount(p: any, revealPii = false) {
   return {
     id: p.id,
     fullName: p.full_name,
-    email: p.email,
-    phone: p.phone,
+    email: revealPii ? p.email : maskEmail(p.email),
+    phone: revealPii ? p.phone : maskPhone(p.phone),
     stage: p.stage,
     grade: p.grade,
     educationType: p.education_type || 'general',
@@ -162,6 +163,16 @@ export async function checkDeviceStatusAction(
       (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
     );
 
+    const activeSession = await getServerSession().catch(() => null);
+    const canRevealFor = (p: any) =>
+      Boolean(
+        activeSession &&
+          (activeSession.role === 'teacher' ||
+            activeSession.role === 'super_admin' ||
+            activeSession.role === 'assistant' ||
+            activeSession.id === p.id)
+      );
+
     // 3. Enforce ban if any linked account is banned
     const bannedProfile = allMatched.find(p => p.status === 'banned');
     if (bannedProfile) {
@@ -175,7 +186,7 @@ export async function checkDeviceStatusAction(
         pendingAccount: null,
         reason: bannedProfile.ban_reason || 'تم حظر هذا الجهاز نظراً لوجود حساب محظور مسجل به.',
         student: null,
-        siblingAccounts: allMatched.map(toSafeDeviceAccount),
+        siblingAccounts: allMatched.map(p => toSafeDeviceAccount(p, canRevealFor(p))),
       };
     }
 
@@ -183,12 +194,22 @@ export async function checkDeviceStatusAction(
     const pendingAccounts = allMatched.filter(p => p.status === 'pending_review');
     const approvedAccounts = allMatched.filter(p => p.status === 'active');
 
-    const safePending = pendingAccounts.map(toSafeDeviceAccount);
-    const safeApproved = approvedAccounts.map(toSafeDeviceAccount);
+    const safePending = pendingAccounts.map(p => toSafeDeviceAccount(p, canRevealFor(p)));
+    const safeApproved = approvedAccounts.map(p => toSafeDeviceAccount(p, canRevealFor(p)));
 
     // Hard block rule: If ANY linked account is still pending_review, student CANNOT submit another account
     const hasPending = safePending.length > 0;
     const primaryDisplayStudent = safePending[0] || safeApproved[0] || null;
+
+    // Issue short-lived signed push token for verified-device pending student so background push can be subscribed
+    const hwCoreFromCandidates = allFps.find((f) => f.startsWith('MR_PHY_')) || cleanFp;
+    const pendingPushToken = pendingAccounts[0]
+      ? await signPendingPushBindToken({
+          studentId: pendingAccounts[0].id,
+          deviceFingerprint: cleanFp || hwCoreFromCandidates,
+          hardwareCoreId: hwCoreFromCandidates,
+        })
+      : undefined;
 
     return {
       isBanned: false,
@@ -198,6 +219,7 @@ export async function checkDeviceStatusAction(
       hasApprovedAccounts: safeApproved.length > 0,
       approvedAccounts: safeApproved,
       pendingAccount: safePending[0] || null,
+      pendingPushToken,
       student: primaryDisplayStudent,
       siblingAccounts: [...safePending, ...safeApproved],
       deviceFingerprint: cleanFp,
@@ -212,6 +234,7 @@ export async function checkDeviceStatusAction(
       hasApprovedAccounts: false,
       approvedAccounts: [],
       pendingAccount: null,
+      pendingPushToken: undefined,
       student: null,
       siblingAccounts: [],
     };
@@ -456,22 +479,26 @@ export async function updateStudentStatusAction(
     }
 
     if (status === 'active') {
-      sendPushToUsers([studentId], {
-        title: otp ? 'تم قبول طلبك وإرسال كود التفعيل ✅' : 'تم تفعيل حسابك بالمنصة بنجاح 🎉',
-        body: otp
-          ? `أهلاً بك ${updatedProfile?.full_name || ''} في منصة مستر محمد رضوان! تم قبول حسابك وبإمكانك الآن استكمال التفعيل.`
-          : `أهلاً بك ${updatedProfile?.full_name || ''}! حسابك نشط الآن ويمكنك الدخول لمشاهدة الكورسات والمحاضرات.`,
-        url: '/student',
-        tag: `student_status_${studentId}_active`,
-        requireInteraction: true,
-      }).catch(() => {});
+      await dispatchPushSafely(
+        sendPushToUsers([studentId], {
+          title: otp ? 'تم قبول طلبك وإرسال كود التفعيل ✅' : 'تم تفعيل حسابك بالمنصة بنجاح 🎉',
+          body: otp
+            ? `أهلاً بك ${updatedProfile?.full_name || ''} في منصة مستر محمد رضوان! تم قبول حسابك وبإمكانك الآن استكمال التفعيل.`
+            : `أهلاً بك ${updatedProfile?.full_name || ''}! حسابك نشط الآن ويمكنك الدخول لمشاهدة الكورسات والمحاضرات.`,
+          url: '/student',
+          tag: `student_status_${studentId}_active`,
+          requireInteraction: true,
+        })
+      );
     } else if (status === 'rejected') {
-      sendPushToUsers([studentId], {
-        title: 'تحديث بخصوص طلب التسجيل',
-        body: 'تمت مراجعة طلب تسجيلك في المنصة. يرجى مراجعة البيانات أو التواصل مع الإدارة.',
-        url: '/login',
-        tag: `student_status_${studentId}_rejected`,
-      }).catch(() => {});
+      await dispatchPushSafely(
+        sendPushToUsers([studentId], {
+          title: 'تحديث بخصوص طلب التسجيل',
+          body: 'تمت مراجعة طلب تسجيلك في المنصة. يرجى مراجعة البيانات أو التواصل مع الإدارة.',
+          url: '/login',
+          tag: `student_status_${studentId}_rejected`,
+        })
+      );
     }
 
     return true;
@@ -877,6 +904,7 @@ interface IncomingHardwareContext {
   name?: string;
   browser?: string;
   hardwareCoreId?: string;
+  deviceSerial?: string;
   candidateFingerprints?: string[];
   os?: string;
   deviceType?: 'mobile' | 'tablet' | 'desktop' | string;
@@ -887,6 +915,7 @@ interface IncomingHardwareContext {
 
 interface StoredDeviceMetadata {
   hardwareCoreId?: string;
+  deviceSerial?: string;
   candidateFingerprints?: string[];
   os?: string;
   deviceType?: string;
@@ -924,6 +953,7 @@ function parseStoredDeviceMeta(rawBrowserInfo: string | null | undefined): Store
         : [];
       return {
         hardwareCoreId: parsed.hardwareCoreId || undefined,
+        deviceSerial: parsed.deviceSerial || undefined,
         candidateFingerprints: Array.isArray(parsed.candidateFingerprints) ? parsed.candidateFingerprints.filter(Boolean) : undefined,
         os: parsed.os || undefined,
         deviceType: parsed.deviceType || undefined,
@@ -942,6 +972,7 @@ function parseStoredDeviceMeta(rawBrowserInfo: string | null | undefined): Store
 function serializeStoredDeviceMeta(meta: StoredDeviceMetadata): string {
   return JSON.stringify({
     hardwareCoreId: meta.hardwareCoreId,
+    deviceSerial: meta.deviceSerial,
     candidateFingerprints: (meta.candidateFingerprints || []).slice(0, 10),
     os: meta.os,
     deviceType: meta.deviceType,
@@ -1209,6 +1240,7 @@ async function recordStudentLoginDevice(
     const prevMeta = parseStoredDeviceMeta(matchedDevice.browser_info);
     const updatedMeta: StoredDeviceMetadata = {
       hardwareCoreId: deviceInfo?.hardwareCoreId || prevMeta.hardwareCoreId,
+      deviceSerial: deviceInfo?.deviceSerial || prevMeta.deviceSerial,
       candidateFingerprints: filterValidFingerprints([
         ...(prevMeta.candidateFingerprints || []),
         cleanFp,
@@ -1238,6 +1270,7 @@ async function recordStudentLoginDevice(
   const isFirstEver = existingList.length === 0;
   const newMeta: StoredDeviceMetadata = {
     hardwareCoreId: deviceInfo?.hardwareCoreId,
+    deviceSerial: deviceInfo?.deviceSerial,
     candidateFingerprints: allIncomingFps,
     os: deviceInfo?.os,
     deviceType: deviceInfo?.deviceType,
@@ -1851,9 +1884,16 @@ export async function loginAction(
     }
 
     if (user.status === 'pending_review') {
+      const pendingPushToken = await signPendingPushBindToken({
+        studentId: user.id,
+        deviceFingerprint: cleanFp || deviceInfo?.hardwareCoreId || 'LOGIN_PENDING',
+        hardwareCoreId: deviceInfo?.hardwareCoreId,
+      });
+
       return { 
         success: false, 
         isPending: true, 
+        pendingPushToken,
         student: {
           id: user.id,
           fullName: user.full_name,
@@ -2204,12 +2244,17 @@ export async function registerStudentAction(studentData: any) {
       return { success: false, error: 'حدث خطأ في قاعدة البيانات: ' + error.message };
     }
 
-    // 10. Register the primary fingerprint & full physical hardware profile in student_devices
+    const resolvedDeviceSerial =
+      (studentData.deviceSerial || devInfo?.deviceSerial || '').trim() ||
+      `SN-MR-${(devInfo?.hardwareCoreId || fingerprint || 'DEVICE').replace(/[^A-Z0-9]/gi, '').slice(-10).toUpperCase()}`;
+
+    // 10. Register the primary fingerprint & full physical hardware profile + serial in student_devices
     if (insertedUser && (fingerprint || devInfo?.hardwareCoreId)) {
       try {
         const regFp = fingerprint || devInfo?.hardwareCoreId || '';
         const regMeta: StoredDeviceMetadata = {
           hardwareCoreId: devInfo?.hardwareCoreId || studentData.hardwareSignature,
+          deviceSerial: resolvedDeviceSerial,
           candidateFingerprints: allFps,
           os: devInfo?.os,
           deviceType: devInfo?.deviceType,
@@ -2233,7 +2278,8 @@ export async function registerStudentAction(studentData: any) {
       }
     }
 
-    // 11. Security Audit Log & Device Tracking Chain
+    // 11. Security Audit Log & Terms/Serial Tracking Chain
+    const termsAcceptedAt = new Date().toISOString();
     try {
       const detailsPayload: any = {
         phone: cleanPhone,
@@ -2241,7 +2287,12 @@ export async function registerStudentAction(studentData: any) {
         grade: grade,
         education_type: education_type,
         fingerprint: fingerprint,
+        hardwareCoreId: devInfo?.hardwareCoreId || null,
         hardwareSignature: studentData.hardwareSignature || null,
+        deviceSerial: resolvedDeviceSerial,
+        termsAccepted: Boolean(studentData.termsAccepted ?? true),
+        termsVersion: studentData.termsVersion || '2026-TERMS-V2',
+        termsAcceptedAt,
       };
 
       if (siblingProfiles && siblingProfiles.length > 0) {
@@ -2261,41 +2312,53 @@ export async function registerStudentAction(studentData: any) {
       }]);
     } catch {}
 
-    // 12. Real Background Web Push to Teacher & Authorized Assistants
+    // 12. Real Background Web Push to Teacher & Authorized Assistants (awaited safely so TLS finishes!)
     if (insertedUser?.id) {
       const stageLabel = stage === 'middle' ? 'الإعدادي' : 'الثانوي';
       const sysLabel = education_type === 'azhar' ? 'أزهر' : 'عام';
       const studentFullName = studentData.fullName?.trim() || 'طالب جديد';
       const pushBody = `سجّل الطالب "${studentFullName}" (${stageLabel} - الصف ${grade} ${sysLabel}) وينتظر المراجعة والقبول.`;
 
-      Promise.allSettled([
-        sendPushToUsers([TEACHER_PUSH_ID], {
-          title: 'طالب جديد بانتظار المراجعة 👤',
-          body: pushBody,
-          url: '/teacher/students?tab=pending',
-          tag: `pending_student_${insertedUser.id}`,
-          requireInteraction: true,
-        }),
-        sendPushToStaff(
-          {
+      await dispatchPushSafely(
+        Promise.allSettled([
+          sendPushToUsers([TEACHER_PUSH_ID], {
             title: 'طالب جديد بانتظار المراجعة 👤',
             body: pushBody,
-            url: '/assistant/students',
+            url: '/teacher/students?tab=pending',
             tag: `pending_student_${insertedUser.id}`,
             requireInteraction: true,
-          },
-          {
-            includeTeacher: false,
-            requiredStudentPerm: 'canApproveRegistrations',
-          }
-        ),
-      ]).catch(() => {});
+          }),
+          sendPushToStaff(
+            {
+              title: 'طالب جديد بانتظار المراجعة 👤',
+              body: pushBody,
+              url: '/assistant/students',
+              tag: `pending_student_${insertedUser.id}`,
+              requireInteraction: true,
+            },
+            {
+              includeTeacher: false,
+              requiredStudentPerm: 'canApproveRegistrations',
+            }
+          ),
+        ])
+      );
     }
+
+    const pendingPushToken = insertedUser?.id
+      ? await signPendingPushBindToken({
+          studentId: insertedUser.id,
+          deviceFingerprint: fingerprint || devInfo?.hardwareCoreId || 'REGISTERED_DEVICE',
+          hardwareCoreId: devInfo?.hardwareCoreId || undefined,
+        })
+      : undefined;
 
     return { 
       success: true, 
       studentId: insertedUser?.id,
-      student: insertedUser 
+      student: insertedUser,
+      deviceSerial: resolvedDeviceSerial,
+      pendingPushToken,
     };
   } catch (err: any) {
     console.error('Exception registering student:', err);

@@ -97,3 +97,64 @@ export async function verifySessionToken(token: string | undefined | null): Prom
     return null;
   }
 }
+
+export interface PendingPushBindPayload {
+  purpose: 'pending_push_bind';
+  studentId: string;
+  deviceFingerprint: string;
+  hardwareCoreId?: string;
+  exp: number;
+}
+
+export async function signPendingPushBindToken(params: {
+  studentId: string;
+  deviceFingerprint: string;
+  hardwareCoreId?: string;
+  ttlMs?: number;
+}): Promise<string> {
+  const enc = new TextEncoder();
+  const payload: PendingPushBindPayload = {
+    purpose: 'pending_push_bind',
+    studentId: params.studentId,
+    deviceFingerprint: params.deviceFingerprint,
+    hardwareCoreId: params.hardwareCoreId || '',
+    exp: Date.now() + (params.ttlMs || 1000 * 60 * 60 * 72), // 72 hours
+  };
+  const payloadB64 = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
+  const key = await importHmacKey();
+  if (!key) {
+    throw new Error('Web Crypto subtle API unavailable');
+  }
+  const signatureBuffer = await globalThis.crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
+  const sigB64 = bytesToBase64Url(new Uint8Array(signatureBuffer));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyPendingPushBindToken(
+  token: string | undefined | null
+): Promise<PendingPushBindPayload | null> {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  try {
+    const enc = new TextEncoder();
+    const key = await importHmacKey();
+    if (!key) return null;
+    const sigBytes = base64UrlToBytes(sigB64);
+    const sigArrayBuffer = new Uint8Array(sigBytes).buffer;
+    const isValid = await globalThis.crypto.subtle.verify('HMAC', key, sigArrayBuffer, enc.encode(payloadB64));
+    if (!isValid) return null;
+
+    const json = new TextDecoder().decode(base64UrlToBytes(payloadB64));
+    const parsed = JSON.parse(json) as PendingPushBindPayload;
+    if (parsed?.purpose !== 'pending_push_bind' || !parsed.studentId || !parsed.exp) return null;
+    if (Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}

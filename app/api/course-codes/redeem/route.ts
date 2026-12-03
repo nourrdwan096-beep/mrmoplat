@@ -229,10 +229,11 @@ export async function POST(req: NextRequest) {
     const devMeta = await bindCoursePrimaryDeviceServer(cleanStudentId, codeCourseId, deviceContext, 'activation_code').catch(() => ({ maxDevices: 3, isUnlimited: false }));
 
     // 10. Real Background Web Push notifications (Student + Teacher)
-    import('@/lib/webPushServer')
-      .then(async ({ sendPushToUsers }) => {
-        const studentLabel = (studentInfo?.fullName || session.fullName || 'طالب').trim();
-        await Promise.allSettled([
+    try {
+      const { dispatchPushSafely, sendPushToUsers } = await import('@/lib/webPushServer');
+      const studentLabel = (studentInfo?.fullName || session.fullName || 'طالب').trim();
+      await dispatchPushSafely(
+        Promise.allSettled([
           sendPushToUsers([cleanStudentId], {
             title: 'تم تفعيل الكورس بنجاح 🎉',
             body: `تم فتح محتوى "${courseTitle}" لك بالكامل! يمكنك المذاكرة الآن.`,
@@ -245,9 +246,9 @@ export async function POST(req: NextRequest) {
             url: '/teacher/codes',
             tag: `teacher_enroll_${codeRecord.id}`,
           }),
-        ]);
-      })
-      .catch(() => {});
+        ])
+      );
+    } catch {}
 
     return NextResponse.json({
       success: true,

@@ -99,6 +99,12 @@ export function maskEmail(email?: string | null): string {
   return `${visibleLocal}@${domainName.slice(0, 2)}***${tld}`;
 }
 
+export function maskPhone(phone?: string | null): string {
+  const clean = cleanEgyptianPhone(phone || '');
+  if (!clean || clean.length < 7) return '01•••••••••';
+  return `${clean.slice(0, 3)}•••••${clean.slice(-3)}`;
+}
+
 export interface PasswordScriptAnalysis {
   length: number;
   minLengthOk: boolean;

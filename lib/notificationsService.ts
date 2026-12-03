@@ -37,18 +37,50 @@ const DEVICE_NOTIF_PREFIX = 'mr_radwan_device_notifs_enabled_';
 const PROMPT_ANSWERED_PREFIX = 'mr_radwan_notif_prompt_answered_';
 const SEEN_NOTIF_PREFIX = 'mr_radwan_seen_notifs_';
 
-// Register Service Worker for cross-device web notifications & automatic app updates (Android, iOS Safari, Desktop)
+const PENDING_PUSH_TOKEN_STORAGE_KEY = 'mr_radwan_pending_push_token';
+
+export async function ensureServiceWorkerReady(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    } else {
+      reg.update().catch(() => {});
+    }
+    await navigator.serviceWorker.ready;
+    return reg;
+  } catch (err) {
+    console.warn('SW registration info:', err);
+    return null;
+  }
+}
+
+// Register Service Worker immediately (works even when module loads after window 'load' event)
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
-      .then((reg) => {
-        reg.update().catch(() => {});
-      })
-      .catch((err) => {
-        console.warn('SW registration info:', err);
-      });
-  });
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      ensureServiceWorkerReady().catch(() => {});
+    });
+  } else {
+    ensureServiceWorkerReady().catch(() => {});
+  }
+}
+
+export function savePendingPushToken(token?: string | null): void {
+  if (typeof window === 'undefined' || !token) return;
+  try {
+    localStorage.setItem(PENDING_PUSH_TOKEN_STORAGE_KEY, token);
+  } catch {}
+}
+
+export function getSavedPendingPushToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(PENDING_PUSH_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 const GLOBAL_PROMPT_ANSWERED_KEY = 'mr_radwan_notif_prompt_answered_global';
@@ -259,23 +291,40 @@ export function isDeviceNotificationEnabled(userId?: string): boolean {
   }
 }
 
+function applicationServerKeysMatch(
+  existingSub: PushSubscription,
+  expectedKeyBytes: Uint8Array
+): boolean {
+  try {
+    const existingBuf = existingSub.options?.applicationServerKey;
+    if (!existingBuf) return true; // Browser doesn't expose key; keep existing unless forced
+    const existingBytes = new Uint8Array(existingBuf);
+    if (existingBytes.length !== expectedKeyBytes.length) return false;
+    for (let i = 0; i < existingBytes.length; i++) {
+      if (existingBytes[i] !== expectedKeyBytes[i]) return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Register SW and subscribe browser to server-side VAPID Web Push (works even when site/browser is closed)
+ * Register SW and subscribe browser to server-side VAPID Web Push (works even when site/browser is closed).
+ * Also verifies VAPID public key match & server DB endpoint registration.
  */
 export async function syncDevicePushSubscription(
   userId?: string,
-  force = false
+  force = false,
+  pendingPushToken?: string
 ): Promise<boolean> {
-  if (!userId || !isPushManagerSupported()) return false;
+  if (!isPushManagerSupported()) return false;
+  if (!userId && !pendingPushToken) return false;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
 
   try {
-    // Wait for or register the root Service Worker
-    let reg = await navigator.serviceWorker.getRegistration('/');
-    if (!reg) {
-      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-    }
-    await navigator.serviceWorker.ready;
+    const reg = await ensureServiceWorkerReady();
+    if (!reg) return false;
 
     const keyRes = await fetch('/api/notifications/push', { cache: 'no-store' });
     if (!keyRes.ok) return false;
@@ -286,8 +335,8 @@ export async function syncDevicePushSubscription(
     const appServerKey = urlBase64ToUint8Array(publicKey);
     let sub = await reg.pushManager.getSubscription();
 
-    // If an old subscription exists with a different applicationServerKey, re-subscribe cleanly
-    if (sub && force) {
+    // Auto-recover if existing subscription was created with an old/different VAPID public key
+    if (sub && (force || !applicationServerKeysMatch(sub, appServerKey))) {
       try {
         await sub.unsubscribe();
         sub = null;
@@ -303,6 +352,27 @@ export async function syncDevicePushSubscription(
 
     if (!sub) return false;
 
+    // Verify with server whether this exact endpoint is already stored for this principal
+    if (!force) {
+      try {
+        const statusRes = await fetch('/api/notifications/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'status',
+            endpoint: sub.endpoint,
+            pendingPushToken: pendingPushToken || undefined,
+          }),
+        });
+        if (statusRes.ok) {
+          const statusData = await statusRes.json();
+          if (statusData?.endpointRegistered === true) {
+            return true;
+          }
+        }
+      } catch {}
+    }
+
     const subJson = sub.toJSON();
     const syncRes = await fetch('/api/notifications/push', {
       method: 'POST',
@@ -310,13 +380,15 @@ export async function syncDevicePushSubscription(
       body: JSON.stringify({
         action: 'subscribe',
         subscription: subJson,
+        pendingPushToken: pendingPushToken || undefined,
         platform: isIosDevice() ? 'ios-pwa' : /android/i.test(navigator.userAgent) ? 'android' : 'desktop',
       }),
     });
 
     if (syncRes.ok) {
       try {
-        sessionStorage.setItem(PUSH_SYNCED_USER_KEY, `${userId}:${sub.endpoint.slice(-24)}`);
+        const marker = userId || 'pending';
+        sessionStorage.setItem(PUSH_SYNCED_USER_KEY, `${marker}:${sub.endpoint.slice(-24)}`);
       } catch {}
       return true;
     }
@@ -327,18 +399,53 @@ export async function syncDevicePushSubscription(
   }
 }
 
-export async function triggerServerPushTest(): Promise<{ success: boolean; sent: number }> {
+export async function triggerServerPushTest(
+  pendingPushToken?: string
+): Promise<{ success: boolean; sent: number }> {
   try {
     const res = await fetch('/api/notifications/push', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'test' }),
+      body: JSON.stringify({
+        action: 'test',
+        pendingPushToken: pendingPushToken || undefined,
+      }),
     });
     if (!res.ok) return { success: false, sent: 0 };
     const data = await res.json();
     return { success: Boolean(data.success), sent: Number(data.sent || 0) };
   } catch {
     return { success: false, sent: 0 };
+  }
+}
+
+export async function requestPendingStudentPushPermission(
+  pendingPushToken: string
+): Promise<{ granted: boolean; synced: boolean; sent: number }> {
+  if (typeof window === 'undefined' || !('Notification' in window) || !pendingPushToken) {
+    return { granted: false, synced: false, sent: 0 };
+  }
+  savePendingPushToken(pendingPushToken);
+  setNotificationPromptAnswered();
+
+  try {
+    let perm = Notification.permission;
+    if (perm !== 'granted') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== 'granted') {
+      return { granted: false, synced: false, sent: 0 };
+    }
+    setDeviceNotificationEnabled(undefined, true);
+    playNotificationChime();
+    const synced = await syncDevicePushSubscription(undefined, false, pendingPushToken);
+    if (synced) {
+      const testRes = await triggerServerPushTest(pendingPushToken);
+      return { granted: true, synced: true, sent: testRes.sent };
+    }
+    return { granted: true, synced: false, sent: 0 };
+  } catch {
+    return { granted: false, synced: false, sent: 0 };
   }
 }
 
@@ -361,7 +468,7 @@ export async function requestDeviceNotificationPermission(userId?: string): Prom
       playNotificationChime();
 
       // Register real background PushSubscription with VAPID server
-      const pushSubscribed = await syncDevicePushSubscription(userId, false);
+      const pushSubscribed = await syncDevicePushSubscription(userId, true);
       if (pushSubscribed) {
         const pushRes = await triggerServerPushTest();
         if (pushRes.sent === 0) {

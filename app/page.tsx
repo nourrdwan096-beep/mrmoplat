@@ -81,7 +81,7 @@ export default function HomePage() {
       {/* Main Content Sections */}
       <main className="flex-1 relative">
         
-        {/* Official Non-Profit Notice (Compact & Refined) */}
+        {/* Official Subscriptions Status Notice (Compact & Refined) */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
           <div className="rounded-2xl border border-amber-500/30 bg-slate-900/90 dark:bg-slate-900/80 p-3.5 sm:p-4 shadow-lg backdrop-blur-md">
             <div className="flex flex-col lg:flex-row items-center justify-between gap-3 sm:gap-4">
@@ -92,14 +92,14 @@ export default function HomePage() {
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-black text-white">
-                      تنويه هام: منصة Easy English مبادرة تعليمية غير ربحية
+                      تنويه هام: باب الاشتراكات المالية مغلق حالياً
                     </span>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                      باب الاشتراكات مغلق حالياً
+                      لا يتم استقبال مدفوعات الآن
                     </span>
                   </div>
                   <p className="text-[11px] sm:text-xs text-slate-300 font-medium leading-relaxed">
-                    المنصة لا تستقبل أي اشتراكات أو مدفوعات مالية نهائياً. للراغبين في متابعة الكورسات أو الاستفسارات، يمكنكم التواصل المباشر مع مستر محمد رضوان.
+                    يرجى عدم إرسال أو تحويل أي مبالغ مالية في الوقت الحالي لحين فتح باب الاشتراك رسمياً. للاستفسار أو متابعة الكورسات، تواصل مباشرة مع مستر محمد رضوان.
                   </p>
                 </div>
               </div>

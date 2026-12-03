@@ -3,7 +3,7 @@ import { supabaseAdmin } from '@/lib/supabaseServer';
 import { getServerSession, VerifiedServerSession } from '@/lib/serverAuth';
 import { canAccessCourse } from '@/lib/assistantPermissions';
 import { parseSupportAttachments, serializeSupportAttachments } from '@/lib/supportAttachments';
-import { sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
+import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -254,12 +254,14 @@ export async function POST(req: NextRequest) {
       // Notify Student
       if (ticket.student_id) {
         const senderTitle = finalRole === 'teacher' ? 'رد جديد من مستر محمد رضوان 💬' : 'رد جديد من فريق الدعم 💬';
-        sendPushToUsers([ticket.student_id], {
-          title: `${senderTitle} (#${ticket.ticket_number})`,
-          body: `${ticket.subject}: ${previewSnippet}`,
-          url: `/student/support?ticketId=${ticket.id}`,
-          tag: `support_reply_${ticket.id}`,
-        }).catch(() => {});
+        await dispatchPushSafely(
+          sendPushToUsers([ticket.student_id], {
+            title: `${senderTitle} (#${ticket.ticket_number})`,
+            body: `${ticket.subject}: ${previewSnippet}`,
+            url: `/student/support?ticketId=${ticket.id}`,
+            tag: `support_reply_${ticket.id}`,
+          })
+        );
       }
     } else {
       // Student replied -> notify Teacher & Eligible Assistants
@@ -268,28 +270,30 @@ export async function POST(req: NextRequest) {
       const staffPushBody = `${stuName}${courseTag}: ${previewSnippet}`;
       const staffPushTitle = `رد جديد من الطالب على التذكرة #${ticket.ticket_number} 💬`;
 
-      Promise.allSettled([
-        sendPushToUsers([TEACHER_ID], {
-          title: staffPushTitle,
-          body: staffPushBody,
-          url: `/teacher/support?ticketId=${ticket.id}`,
-          tag: `support_stu_reply_${ticket.id}`,
-        }),
-        sendPushToStaff(
-          {
+      await dispatchPushSafely(
+        Promise.allSettled([
+          sendPushToUsers([TEACHER_ID], {
             title: staffPushTitle,
             body: staffPushBody,
-            url: `/assistant/support?ticketId=${ticket.id}`,
+            url: `/teacher/support?ticketId=${ticket.id}`,
             tag: `support_stu_reply_${ticket.id}`,
-          },
-          {
-            includeTeacher: false,
-            requiredSupportType: ticket.ticket_type === 'academic' ? 'academic' : 'technical',
-            courseId: ticket.course_id || null,
-            specificAssistantId: ticket.assigned_to_assistant_id || null,
-          }
-        ),
-      ]).catch(() => {});
+          }),
+          sendPushToStaff(
+            {
+              title: staffPushTitle,
+              body: staffPushBody,
+              url: `/assistant/support?ticketId=${ticket.id}`,
+              tag: `support_stu_reply_${ticket.id}`,
+            },
+            {
+              includeTeacher: false,
+              requiredSupportType: ticket.ticket_type === 'academic' ? 'academic' : 'technical',
+              courseId: ticket.course_id || null,
+              specificAssistantId: ticket.assigned_to_assistant_id || null,
+            }
+          ),
+        ])
+      );
     }
 
     return NextResponse.json({ success: true, message: formatted });

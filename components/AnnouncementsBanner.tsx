@@ -25,8 +25,8 @@ export default function AnnouncementsBanner() {
   if (isStaffRoute) return null;
 
   const currentAnnouncement = announcements[0] || {
-    id: 'non_profit_announcement',
-    title: 'تنويه رسمي: منصة Easy English مبادرة تعليمية غير ربحية • باب الاشتراكات المالية مغلق حالياً ولا يتم استقبال أي مدفوعات • للتواصل المباشر مع مستر محمد رضوان',
+    id: 'subscriptions_closed_announcement',
+    title: 'تنويه رسمي: باب الاشتراكات المالية مغلق حالياً ولا يتم استقبال أي مدفوعات أو تحويلات • للتواصل المباشر مع مستر محمد رضوان',
     announcementType: 'general',
     isPublished: true,
   };
@@ -42,7 +42,7 @@ export default function AnnouncementsBanner() {
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-gradient-to-r from-sky-600 to-emerald-600 text-white shadow-sm shrink-0">
             <Sparkles className="w-3 h-3 text-sky-200 animate-pulse" />
-            <span>منصة غير ربحية</span>
+            <span>تنويه رسمي</span>
           </span>
 
           <p className="font-bold text-slate-800 dark:text-emerald-100 text-[11px] sm:text-xs truncate">

@@ -10,7 +10,7 @@ interface AuthContextType {
   deviceFingerprint: string;
   isDeviceBanned: boolean;
   isDeviceAlreadyRegistered: boolean;
-  loginWithCredentials: (email: string, pass: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; student?: any }>;
+  loginWithCredentials: (email: string, pass: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; student?: any; pendingPushToken?: string }>;
   logout: () => void;
   registerStudent: (studentData: Partial<UserProfile> & { password?: string }) => Promise<{ success: boolean; message: string; requiresOtp?: boolean }>;
   verifyOtp: (otp: string) => boolean;
@@ -184,7 +184,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const loginWithCredentials = async (email: string, pass: string): Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; student?: any }> => {
+  const loginWithCredentials = async (email: string, pass: string): Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; student?: any; pendingPushToken?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = pass.trim();
 
@@ -194,6 +194,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         name?: string;
         browser?: string;
         hardwareCoreId?: string;
+        deviceSerial?: string;
         candidateFingerprints?: string[];
         os?: string;
         deviceType?: string;
@@ -209,6 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           name: ctx.name,
           browser: ctx.browser,
           hardwareCoreId: ctx.hardwareCoreId,
+          deviceSerial: ctx.deviceSerial,
           candidateFingerprints: ctx.candidateFingerprints,
           os: ctx.os,
           deviceType: ctx.deviceType,
@@ -275,6 +277,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           success: false,
           isPending: true,
           student: (res as any)?.student,
+          pendingPushToken: (res as any)?.pendingPushToken,
           message: res.message || 'طلبك قيد المراجعة لدى مستر محمد رضوان.',
         };
       }
@@ -300,11 +303,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         deviceFingerprint: ctx?.primaryFingerprint || deviceFingerprint,
         candidateFingerprints: ctx?.candidateFingerprints || [],
         hardwareSignature: ctx?.hardwareCoreId || undefined,
+        deviceSerial: ctx?.deviceSerial || undefined,
         deviceInfo: ctx
           ? {
               name: ctx.name,
               browser: ctx.browser,
               hardwareCoreId: ctx.hardwareCoreId,
+              deviceSerial: ctx.deviceSerial,
               candidateFingerprints: ctx.candidateFingerprints,
               os: ctx.os,
               deviceType: ctx.deviceType,

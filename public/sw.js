@@ -1,7 +1,7 @@
 // MR. MOHAMED RADWAN EDUCATION PLATFORM - SERVICE WORKER
 // High-Reliability Background Web Push Engine (Windows, Android, macOS, iOS PWA)
 
-const CACHE_NAME = 'mr-radwan-sw-v4';
+const CACHE_NAME = 'mr-radwan-sw-v5';
 const PRECACHE_ASSETS = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -106,10 +106,19 @@ self.addEventListener('push', (event) => {
     },
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title, options));
+  const pushWork = (async () => {
+    try {
+      if (self.navigator && typeof self.navigator.setAppBadge === 'function') {
+        await self.navigator.setAppBadge().catch(() => {});
+      }
+    } catch {}
+    await self.registration.showNotification(payload.title, options);
+  })();
+
+  event.waitUntil(pushWork);
 });
 
-// Handle notification click across Mobile & Desktop
+// Handle notification click across Mobile & Desktop (works from cold closed state)
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
@@ -117,10 +126,17 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = new URL(rawUrl, self.location.origin).href;
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    (async () => {
+      try {
+        if (self.navigator && typeof self.navigator.clearAppBadge === 'function') {
+          await self.navigator.clearAppBadge().catch(() => {});
+        }
+      } catch {}
+
+      const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of clientList) {
         if ('focus' in client) {
-          client.focus();
+          await client.focus().catch(() => {});
           if ('navigate' in client && targetUrl) {
             return client.navigate(targetUrl).catch(() => {});
           }
@@ -130,7 +146,7 @@ self.addEventListener('notificationclick', (event) => {
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);
       }
-    })
+    })()
   );
 });
 

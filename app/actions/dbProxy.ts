@@ -880,30 +880,31 @@ export async function saveItemServer(item: any): Promise<any> {
 
   const i = data[0];
   if (isNewItem && i?.course_id) {
-    import('@/lib/webPushServer')
-      .then(({ sendPushToEnrolledStudents }) => {
-        const type = i.item_type;
-        const title =
-          type === 'video'
-            ? 'فيديو وشرح جديد متاح 🎬'
-            : type === 'exam'
-            ? 'امتحان جديد متاح للحل 📝'
-            : type === 'homework'
-            ? 'واجب جديد مطلوب حله 📚'
-            : 'ملزمة ومذكرة جديدة متاحة 📄';
-        const url =
-          type === 'video'
-            ? `/watch/${i.course_id}/${i.id}`
-            : `/student/study/${i.course_id}?itemId=${i.id}`;
+    try {
+      const { dispatchPushSafely, sendPushToEnrolledStudents } = await import('@/lib/webPushServer');
+      const type = i.item_type;
+      const title =
+        type === 'video'
+          ? 'فيديو وشرح جديد متاح 🎬'
+          : type === 'exam'
+          ? 'امتحان جديد متاح للحل 📝'
+          : type === 'homework'
+          ? 'واجب جديد مطلوب حله 📚'
+          : 'ملزمة ومذكرة جديدة متاحة 📄';
+      const url =
+        type === 'video'
+          ? `/watch/${i.course_id}/${i.id}`
+          : `/student/study/${i.course_id}?itemId=${i.id}`;
 
-        return sendPushToEnrolledStudents(i.course_id, {
+      await dispatchPushSafely(
+        sendPushToEnrolledStudents(i.course_id, {
           title,
           body: `تمت إضافة "${i.title || 'محتوى جديد'}" إلى الكورس.`,
           url,
           tag: `unit_item_${i.id}`,
-        });
-      })
-      .catch(() => {});
+        })
+      );
+    } catch {}
   }
   return {
     id: i.id,
@@ -1730,19 +1731,20 @@ export async function submitAndGradeExamServer(payload: {
       console.warn('submitAndGradeExamServer upsert error:', upsertErr);
     }
 
-    // Notify Teacher in background about exam/homework submission
-    import('@/lib/webPushServer')
-      .then(({ sendPushToUsers }) => {
-        const studentName = session.fullName || 'طالب';
-        const kindLabel = itemData.item_type === 'homework' ? 'الواجب' : 'الامتحان';
-        return sendPushToUsers(['a0000000-0000-4000-8000-000000000001'], {
+    // Notify Teacher in background about exam/homework submission (awaited safely)
+    try {
+      const { dispatchPushSafely, sendPushToUsers } = await import('@/lib/webPushServer');
+      const studentName = session.fullName || 'طالب';
+      const kindLabel = itemData.item_type === 'homework' ? 'الواجب' : 'الامتحان';
+      await dispatchPushSafely(
+        sendPushToUsers(['a0000000-0000-4000-8000-000000000001'], {
           title: `تسليم ${kindLabel}: ${itemData.title || 'اختبار'} 📝`,
           body: `سلّم الطالب "${studentName}" ${kindLabel} وحصل على ${percentage}% (${isPassed ? 'ناجح ✅' : 'لم يجتز ❌'}).`,
           url: '/teacher',
           tag: `exam_sub_${itemId}_${studentId}_${newAttemptsCount}`,
-        });
-      })
-      .catch(() => {});
+        })
+      );
+    } catch {}
 
     // SECURITY HARDENING: Never expose exact answer keys unless passed AND (homework OR final attempt used)!
     const canRevealModelAnswers =
