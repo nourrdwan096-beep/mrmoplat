@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
+import PWAInstallButton from '@/components/PWAInstallButton';
 
 const STUDENT_NAV_ITEMS = [
   { id: 'dashboard', label: 'لوحة التحكم', icon: TrendingUp, href: '/student' },
@@ -200,8 +201,9 @@ export default function StudentLayout({ children }: { children: React.ReactNode 
                 })}
               </nav>
 
-              {/* Theme Toggle & Logout Button */}
+              {/* Install PWA + Theme Toggle & Logout Button */}
               <div className="mt-auto pt-6 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <PWAInstallButton variant="sidebar" />
                 <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
                   <span className="text-xs font-bold text-slate-600 dark:text-slate-300">مظهر المنصة</span>
                   <ThemeToggle />
