@@ -50,18 +50,45 @@ export default function StudentLayout({ children }: { children: React.ReactNode 
   }, []);
 
   useEffect(() => {
-    if (isHydrated) {
+    if (!isHydrated) return;
+    let active = true;
+
+    async function verifyStudentAuth() {
       if (!currentUser) {
-        router.push('/login');
+        try {
+          const { getVerifiedSessionAction } = await import('@/app/actions/studentActions');
+          const verified = await getVerifiedSessionAction();
+          if (!active) return;
+          if (verified.authenticated) {
+            if (verified.user?.role === 'teacher' || verified.user?.role === 'super_admin') {
+              router.replace('/teacher');
+              return;
+            }
+            if (verified.user?.role === 'assistant') {
+              router.replace('/assistant');
+              return;
+            }
+            // Student cookie valid while localStorage was cold
+            return;
+          }
+        } catch {}
+
+        if (!active) return;
+        const fullTarget =
+          typeof window !== 'undefined'
+            ? `${window.location.pathname}${window.location.search || ''}`
+            : pathname || '/student';
+        router.replace(`/login?redirect=${encodeURIComponent(fullTarget)}`);
       } else if (currentUser.role !== 'student') {
-        router.push('/');
-      } else if (currentUser.status !== 'active') {
-        // Only active students can access the dashboard.
-        // If pending, they should see a waiting screen.
-        // For now, redirect to a pending view or show banner.
+        router.replace('/');
       }
     }
-  }, [currentUser, isHydrated, router]);
+
+    verifyStudentAuth();
+    return () => {
+      active = false;
+    };
+  }, [currentUser, isHydrated, pathname, router]);
 
   if (!isHydrated || !currentUser) {
     return (

@@ -94,24 +94,109 @@ function resolveColor(rawVal: string): string {
   if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(clean)) {
     return clean;
   }
-  if (/^rgba?\(.+?\)$/i.test(clean)) {
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(clean)) {
     return clean;
   }
   return '#dc2626'; // safe vibrant fallback
 }
 
+const ALLOWED_HTML_TAGS = new Set([
+  'span',
+  'strong',
+  'em',
+  'u',
+  'del',
+  'b',
+  'i',
+  'br',
+  'p',
+  'div',
+  'ul',
+  'ol',
+  'li',
+  'table',
+  'thead',
+  'tbody',
+  'tr',
+  'th',
+  'td',
+]);
+
+const ALLOWED_CSS_PROPS = new Set([
+  'color',
+  'background-color',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'text-decoration',
+  'text-underline-offset',
+  'padding',
+  'border-radius',
+  'line-height',
+  'display',
+  'text-align',
+  'margin',
+]);
+
+function sanitizeCssStyle(rawStyle: string): string {
+  const safeParts: string[] = [];
+  const declarations = rawStyle.split(';');
+  for (const decl of declarations) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    const val = decl.slice(colonIdx + 1).trim();
+    if (!ALLOWED_CSS_PROPS.has(prop) || !val) continue;
+    if (/url\s*\(|expression\s*\(|javascript:|vbscript:|data:|@import|[\\'"<>]/i.test(val)) continue;
+    if (!/^[a-zA-Z0-9\s#%.,()-]+$/.test(val)) continue;
+    safeParts.push(`${prop}: ${val}`);
+  }
+  return safeParts.join('; ');
+}
+
 /**
- * Strips dangerous scripts while keeping styles, classes, and formatting elements
+ * Strict allowlist sanitizer: strips any non-allowlisted HTML tag and filters attributes
+ * to safe `class` tokens and validated inline CSS properties only.
  */
 export function sanitizeHtml(html: string): string {
   if (!html) return '';
-  return html
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-    .replace(/on\w+\s*=\s*(["'][^"']*["']|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
+  const withoutDangerousBlocks = html
+    .replace(/<(script|style|iframe|object|embed|svg|math|form|textarea|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+
+  return withoutDangerousBlocks.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (full, rawTag, rawAttrs) => {
+    const tag = String(rawTag).toLowerCase();
+    if (!ALLOWED_HTML_TAGS.has(tag)) {
+      return '';
+    }
+    const isClosing = full.startsWith('</');
+    if (isClosing) {
+      return `</${tag}>`;
+    }
+    if (tag === 'br') {
+      return '<br />';
+    }
+
+    const attrsOut: string[] = [];
+    const attrRegex = /\b(class|style)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    let m: RegExpExecArray | null;
+    while ((m = attrRegex.exec(rawAttrs || '')) !== null) {
+      const attrName = m[1].toLowerCase();
+      const attrVal = (m[2] ?? m[3] ?? '').trim();
+      if (attrName === 'class') {
+        const safeClass = attrVal
+          .split(/\s+/)
+          .filter((tok) => /^[a-zA-Z0-9_-]{1,48}$/.test(tok))
+          .join(' ');
+        if (safeClass) attrsOut.push(`class="${safeClass}"`);
+      } else if (attrName === 'style') {
+        const safeStyle = sanitizeCssStyle(attrVal);
+        if (safeStyle) attrsOut.push(`style="${safeStyle}"`);
+      }
+    }
+
+    return attrsOut.length > 0 ? `<${tag} ${attrsOut.join(' ')}>` : `<${tag}>`;
+  });
 }
 
 /**
@@ -149,7 +234,9 @@ export function parseRichContent(input: string): string {
   // Step 6: Font size codes: [size=lg]text[/size] or [حجم=كبير]text[/حجم]
   text = text.replace(/\[(?:size|حجم)=([^\]]+)\]([\s\S]*?)\[\/(?:size|حجم)\]/gi, (_match, sizeVal, inner) => {
     const cleanSize = sizeVal.trim().toLowerCase();
-    const resolvedSize = FONT_SIZE_MAP[cleanSize] || cleanSize;
+    const resolvedSize =
+      FONT_SIZE_MAP[cleanSize] ||
+      (/^(\d{1,2}(?:\.\d+)?)(px|em|rem|%)$/.test(cleanSize) ? cleanSize : '16px');
     return `<span style="font-size: ${resolvedSize}; line-height: 1.4;">${inner}</span>`;
   });
 

@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { getServerSession, requireStaffSession, VerifiedServerSession } from '@/lib/serverAuth';
+import {
+  getServerSession,
+  requireStaffSession,
+  verifySameOriginRequest,
+  VerifiedServerSession,
+} from '@/lib/serverAuth';
 import { canAccessCourse } from '@/lib/assistantPermissions';
 import {
   buildTicketCourseContext,
@@ -265,6 +270,9 @@ export async function GET(req: NextRequest) {
 // POST: Create a new support ticket (supports optional image attachment(s) & works for any registered student)
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
     const session = await getServerSession();
     if (!session) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
@@ -452,6 +460,9 @@ export async function POST(req: NextRequest) {
 // PATCH: Update ticket status, priority, or assigned assistant
 export async function PATCH(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
     const staff = await requireStaffSession();
     if (!staff) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 403 });

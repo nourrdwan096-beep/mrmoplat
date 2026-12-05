@@ -12,6 +12,97 @@ import {
   normalizeAssistantPermissions,
 } from '@/lib/assistantPermissions';
 
+const VAULT_PREFIX = 'aes256gcm';
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function bytesToB64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64UrlToBytes(b64Url: string): Uint8Array | null {
+  try {
+    const padded = b64Url.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64Url.length + 3) % 4);
+    const bin = atob(padded);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function getVaultAesKey(): Promise<CryptoKey | null> {
+  const rawSecret =
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.MASTER_UNLOCK_KEY?.trim() ||
+    '';
+
+  if (!rawSecret || rawSecret.length < 16 || !globalThis.crypto?.subtle) {
+    return null;
+  }
+
+  const keyDigest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    textEncoder.encode(`mr_radwan_asst_vault_v1:${rawSecret}`)
+  );
+
+  return globalThis.crypto.subtle.importKey(
+    'raw',
+    keyDigest,
+    { name: 'AES-GCM' },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptAssistantVault(plain: string): Promise<string> {
+  const key = await getVaultAesKey();
+  if (!key) {
+    throw new Error('مفتاح تشفير الخزنة غير مهيأ على الخادم');
+  }
+  const iv = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(iv);
+  const cipherBuf = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource },
+    key,
+    textEncoder.encode(plain)
+  );
+  return `${VAULT_PREFIX}:${bytesToB64Url(iv)}:${bytesToB64Url(new Uint8Array(cipherBuf))}`;
+}
+
+async function decryptAssistantVault(stored?: string | null): Promise<string> {
+  if (!stored) return '••••••••';
+  if (!stored.startsWith(`${VAULT_PREFIX}:`)) {
+    return stored;
+  }
+  const parts = stored.split(':');
+  if (parts.length !== 3) return '••••••••';
+  const iv = b64UrlToBytes(parts[1]);
+  const cipher = b64UrlToBytes(parts[2]);
+  if (!iv || !cipher) return '••••••••';
+  const key = await getVaultAesKey();
+  if (!key) return '••••••••';
+  try {
+    const plainBuf = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource },
+      key,
+      cipher as BufferSource
+    );
+    return textDecoder.decode(plainBuf);
+  } catch {
+    return '••••••••';
+  }
+}
+
 export interface AssistantPayload {
   id?: string;
   fullName: string;
@@ -197,31 +288,37 @@ export async function fetchAssistantsServerAction() {
       fetchLatestMatrixMap(ids),
     ]);
 
-    const mapped = profiles.map((p: any) => {
-      const perm = perms?.find((pm: any) => pm.assistant_id === p.id);
-      const matrixOverride = (perm as any)?.permissions_matrix || matrixMap[p.id] || null;
-      const normalized = normalizeAssistantPermissions(perm || undefined, matrixOverride);
-      const isFrozen = !!p.is_frozen;
-      const isActive =
-        !isFrozen &&
-        p.status !== 'suspended' &&
-        p.status !== 'banned' &&
-        p.status !== 'rejected';
+    const mapped = await Promise.all(
+      profiles.map(async (p: any) => {
+        const perm = perms?.find((pm: any) => pm.assistant_id === p.id);
+        const matrixOverride = (perm as any)?.permissions_matrix || matrixMap[p.id] || null;
+        const normalized = normalizeAssistantPermissions(perm || undefined, matrixOverride);
+        const isFrozen = !!p.is_frozen;
+        const isActive =
+          !isFrozen &&
+          p.status !== 'suspended' &&
+          p.status !== 'banned' &&
+          p.status !== 'rejected';
 
-      return {
-        id: p.id,
-        fullName: p.full_name,
-        assistantRoleTitle: normalized.roleTitle || '',
-        email: p.email,
-        phone: p.phone || '',
-        passwordVault: masterUnlocked ? (p.encrypted_password_vault || '••••••••') : '••••••••',
-        role: 'assistant' as const,
-        isFrozen,
-        isActive,
-        createdAt: p.created_at,
-        permissions: normalized,
-      };
-    });
+        const decryptedVault = masterUnlocked
+          ? await decryptAssistantVault(p.encrypted_password_vault)
+          : '••••••••';
+
+        return {
+          id: p.id,
+          fullName: p.full_name,
+          assistantRoleTitle: normalized.roleTitle || '',
+          email: p.email,
+          phone: p.phone || '',
+          passwordVault: decryptedVault,
+          role: 'assistant' as const,
+          isFrozen,
+          isActive,
+          createdAt: p.created_at,
+          permissions: normalized,
+        };
+      })
+    );
 
     return { success: true, data: mapped };
   } catch (err: any) {
@@ -251,10 +348,11 @@ export async function revealAssistantCredentialServerAction(assistantId: string)
     if (error || !data) {
       return { success: false, email: '', passwordVault: '', error: 'تعذر جلب بيانات الدخول' };
     }
+    const decryptedVault = await decryptAssistantVault(data.encrypted_password_vault);
     return {
       success: true,
       email: data.email || '',
-      passwordVault: data.encrypted_password_vault || '••••••••',
+      passwordVault: decryptedVault,
     };
   } catch (err: any) {
     return { success: false, email: '', passwordVault: '', error: err?.message || 'خطأ غير متوقع' };
@@ -275,6 +373,7 @@ export async function createAssistantServerAction(payload: AssistantPayload) {
     }
 
     const hashedPass = await hashPasswordSecure(cleanPass);
+    const encryptedVault = await encryptAssistantVault(cleanPass);
 
     const { data: existing } = await supabaseAdmin
       .from('profiles')
@@ -291,7 +390,7 @@ export async function createAssistantServerAction(payload: AssistantPayload) {
           full_name: payload.fullName.trim(),
           phone: payload.phone?.trim() || '01000000000',
           password_hash: hashedPass,
-          encrypted_password_vault: cleanPass,
+          encrypted_password_vault: encryptedVault,
           role: 'assistant',
           status: 'active',
           is_frozen: false,
@@ -312,7 +411,7 @@ export async function createAssistantServerAction(payload: AssistantPayload) {
             email: cleanEmail,
             phone: payload.phone?.trim() || '01000000000',
             password_hash: hashedPass,
-            encrypted_password_vault: cleanPass,
+            encrypted_password_vault: encryptedVault,
             role: 'assistant',
             status: 'active',
             is_frozen: false,
@@ -384,7 +483,7 @@ export async function updateAssistantServerAction(payload: AssistantPayload & { 
 
     if (cleanPass && cleanPass !== '••••••••') {
       updateData.password_hash = await hashPasswordSecure(cleanPass);
-      updateData.encrypted_password_vault = cleanPass;
+      updateData.encrypted_password_vault = await encryptAssistantVault(cleanPass);
     }
 
     const { error: pError } = await supabaseAdmin

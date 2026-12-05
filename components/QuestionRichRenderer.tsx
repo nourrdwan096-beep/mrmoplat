@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useEffect, useRef, useCallback } from 'react';
+import { sanitizeHtml } from '@/lib/richTextParser';
 
 export type AnnotationType = 'yellow' | 'green' | 'underline';
 
@@ -18,18 +19,8 @@ interface QuestionRichRendererProps {
   fontSizeClass?: string;
 }
 
-/**
- * Strips dangerous HTML tags while keeping safe typography and styling tags
- */
 function sanitizeQuestionHtml(html: string): string {
-  if (!html) return '';
-  return html
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-    .replace(/on\w+\s*=\s*(["'][^"']*["']|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
+  return sanitizeHtml(html);
 }
 
 interface ParsedToken {

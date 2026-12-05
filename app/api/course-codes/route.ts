@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabaseServer';
 import { supabase } from '@/lib/supabaseClient';
 import {
   requireStaffSession,
+  verifySameOriginRequest,
   canAssistantAccessCoursePerm,
   canAssistantAccessAnyCoursePerm,
 } from '@/lib/serverAuth';
@@ -62,6 +63,9 @@ export async function GET(req: NextRequest) {
 // POST: Insert or Upsert activation codes (staff-only + canGenerateCodes check)
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
     const staff = await requireStaffSession();
     if (!staff) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
@@ -126,6 +130,9 @@ export async function POST(req: NextRequest) {
 // DELETE: Remove an activation code by ID (staff-only + canDeleteCodes check)
 export async function DELETE(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
     const staff = await requireStaffSession();
     if (!staff) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });

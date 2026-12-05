@@ -2,7 +2,7 @@
 
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { revalidatePath } from 'next/cache';
-import { getServerSession, requireStaffSession, requireStudentOrStaffSession } from '@/lib/serverAuth';
+import { getServerSession, requireStaffSession, requireStudentOrStaffSession, requireTeacherSession } from '@/lib/serverAuth';
 import { serializeSupportAttachments } from '@/lib/supportAttachments';
 
 function isUuid(str: string): boolean {
@@ -306,22 +306,33 @@ export async function updateTicketStatus(
   }
 }
 
-// Assign ticket to assistant
+// Assign ticket to assistant (Teacher-only exclusive control)
 export async function assignTicketToAssistant(
   ticketId: string,
   assistantId: string,
   assistantName: string,
-  actor?: { id?: string; name?: string; role?: string }
+  _actor?: { id?: string; name?: string; role?: string }
 ) {
   try {
-    const session = await requireStaffSession();
-    if (!session) return null;
+    const teacher = await requireTeacherSession();
+    if (!teacher) return null;
 
     const assistantUuid = toValidUuid(assistantId);
+    const { data: asstProfile } = await supabaseAdmin
+      .from('profiles')
+      .select('id, full_name, role')
+      .eq('id', assistantUuid)
+      .eq('role', 'assistant')
+      .maybeSingle();
+
+    if (!asstProfile) {
+      return null;
+    }
+
     const { data } = await supabaseAdmin
       .from('support_tickets')
       .update({
-        assigned_to_assistant_id: assistantUuid,
+        assigned_to_assistant_id: asstProfile.id,
         status: 'in_progress',
         updated_at: new Date().toISOString()
       })
@@ -332,16 +343,16 @@ export async function assignTicketToAssistant(
     try {
       await supabaseAdmin.from('audit_logs').insert([{
         id: crypto.randomUUID(),
-        actor_id: toValidUuid(actor?.id || assistantId),
-        actor_name: actor?.name || assistantName,
-        actor_role: (actor?.role as any) || 'assistant',
+        actor_id: teacher.id,
+        actor_name: teacher.fullName,
+        actor_role: teacher.role,
         action_type: 'ASSIGN_TICKET',
         target_entity: 'support_tickets',
         target_id: ticketId,
-        details: { assistantId, assistantName },
+        details: { assistantId: asstProfile.id, assistantName: asstProfile.full_name || assistantName },
         created_at: new Date().toISOString(),
       }]);
-    } catch (logErr) {}
+    } catch {}
 
     try {
       revalidatePath('/teacher/support');

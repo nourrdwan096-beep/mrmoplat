@@ -23,7 +23,7 @@ type ForgotStep = 'identify' | 'waiting_approval' | 'set_new_password' | 'comple
 
 export default function LoginPage() {
   const router = useRouter();
-  const { currentUser, loginWithCredentials } = useAuth();
+  const { currentUser, loginWithCredentials, claimTeacherPassword, logout } = useAuth();
 
   const [formData, setFormData] = useState({ email: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
@@ -38,6 +38,8 @@ export default function LoginPage() {
   const [showOtp, setShowOtp] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [studentIdForOtp, setStudentIdForOtp] = useState('');
+  const [showTeacherClaim, setShowTeacherClaim] = useState(false);
+  const [teacherClaimConfirm, setTeacherClaimConfirm] = useState('');
 
   // Forgot Password / Recovery State
   const [isForgotMode, setIsForgotMode] = useState(false);
@@ -45,9 +47,7 @@ export default function LoginPage() {
   const [resetIdentifier, setResetIdentifier] = useState('');
   const [resetInfo, setResetInfo] = useState<{
     studentName?: string;
-    email?: string;
     maskedEmail?: string;
-    studentPhone?: string;
     whatsappUrl?: string;
     expiresAt?: string;
   } | null>(null);
@@ -72,19 +72,60 @@ export default function LoginPage() {
     }
   }, []);
 
-  // Automatically forward already signed-in users straight to their exact dashboard
+  // Automatically forward already signed-in users ONLY after verifying signed HttpOnly cookie
   useEffect(() => {
     if (isForgotMode || showOtp || isLoading) return;
     if (!currentUser) return;
 
-    if (currentUser.role === 'teacher' || currentUser.role === 'super_admin') {
-      router.replace('/teacher');
-    } else if (currentUser.role === 'assistant') {
-      router.replace('/assistant');
-    } else if (currentUser.role === 'student' && currentUser.status === 'active') {
-      router.replace('/student');
-    }
-  }, [currentUser, isForgotMode, showOtp, isLoading, router]);
+    let active = true;
+    import('@/app/actions/studentActions')
+      .then((m) => m.getVerifiedSessionAction())
+      .then((verified) => {
+        if (!active) return;
+        if (!verified.authenticated || !verified.user) {
+          // Stale client cache without valid server session cookie -> clear cleanly instead of looping
+          logout();
+          return;
+        }
+
+        const role = verified.user.role;
+        const redirectParam =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('redirect') || ''
+            : '';
+
+        const isSafeRedirect =
+          redirectParam.startsWith('/') && !redirectParam.startsWith('//') && !redirectParam.startsWith('/login');
+
+        if (role === 'teacher' || role === 'super_admin') {
+          const target =
+            isSafeRedirect && (redirectParam.startsWith('/teacher') || redirectParam.startsWith('/watch'))
+              ? redirectParam
+              : '/teacher';
+          router.replace(target);
+        } else if (role === 'assistant') {
+          const target =
+            isSafeRedirect && (redirectParam.startsWith('/assistant') || redirectParam.startsWith('/watch'))
+              ? redirectParam
+              : '/assistant';
+          router.replace(target);
+        } else if (role === 'student' && verified.user.status === 'active') {
+          const target =
+            isSafeRedirect &&
+            (redirectParam.startsWith('/student') ||
+              redirectParam.startsWith('/watch') ||
+              redirectParam.startsWith('/courses'))
+              ? redirectParam
+              : '/student';
+          router.replace(target);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser, isForgotMode, showOtp, isLoading, logout, router]);
 
   const getClientDeviceContext = async () => {
     try {
@@ -125,7 +166,6 @@ export default function LoginPage() {
         setResetInfo(prev => ({
           ...prev,
           studentName: res.studentName,
-          email: res.email,
           maskedEmail: res.maskedEmail,
           expiresAt: res.expiresAt,
         }));
@@ -207,7 +247,6 @@ export default function LoginPage() {
       if (res.status === 'approved') {
         setResetInfo({
           studentName: res.studentName,
-          email: res.email,
           maskedEmail: res.maskedEmail,
           expiresAt: res.expiresAt,
         });
@@ -216,9 +255,7 @@ export default function LoginPage() {
       } else {
         setResetInfo({
           studentName: res.studentName,
-          email: res.studentEmail,
           maskedEmail: res.maskedEmail,
-          studentPhone: res.studentPhone,
           whatsappUrl: res.whatsappUrl,
         });
         setForgotStep('waiting_approval');
@@ -270,7 +307,7 @@ export default function LoginPage() {
         return;
       }
 
-      setResetInfo(prev => ({ ...prev, email: res.email || prev?.email }));
+      setResetInfo(prev => ({ ...prev, maskedEmail: res.maskedEmail || prev?.maskedEmail }));
       setNewPassword('');
       setConfirmPassword('');
       setResetError('');
@@ -362,6 +399,10 @@ export default function LoginPage() {
           }
           setPendingPushState('idle');
           setPendingPushStatusNote('');
+        } else if (res.requiresTeacherClaim) {
+          setShowTeacherClaim(true);
+          setTeacherClaimConfirm('');
+          setSuccessMsg(res.message);
         } else {
           setError(res.message);
         }
@@ -395,6 +436,38 @@ export default function LoginPage() {
       }
     } catch (err: any) {
       setError(err.message || 'فشل التحقق من الرمز');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleClaimTeacherPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    const cleanEmail = normalizeEasternArabicDigits(formData.email).trim();
+    const cleanPass = formData.password.trim();
+    const cleanConfirm = teacherClaimConfirm.trim();
+
+    if (cleanPass.length < 8 || /\s/.test(cleanPass)) {
+      setError('كلمة المرور يجب أن تكون 8 خانات على الأقل وبدون مسافات.');
+      return;
+    }
+    if (cleanPass !== cleanConfirm) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await claimTeacherPassword(cleanEmail, cleanPass, cleanConfirm);
+      if (res.success) {
+        setShowTeacherClaim(false);
+        setSuccessMsg(res.message);
+        router.push('/teacher');
+      } else {
+        setError(res.message);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -656,7 +729,7 @@ export default function LoginPage() {
                         <span className="flex items-center gap-1.5">
                           <ShieldCheck className="w-4 h-4" /> الحساب المعتمد للتعديل:
                         </span>
-                        <span className="font-mono" dir="ltr">{resetInfo?.email || resetInfo?.maskedEmail}</span>
+                        <span className="font-mono" dir="ltr">{resetInfo?.maskedEmail || resetIdentifier}</span>
                       </div>
                       <p className="text-slate-600 dark:text-slate-300 font-semibold leading-relaxed">
                         سيتم إلغاء كلمة المرور السابقة نهائياً وحفظ كلمتك الجديدة بتشفير أحادي آمن لا يطلع عليه أحد.
@@ -857,14 +930,14 @@ export default function LoginPage() {
                       <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 leading-relaxed">
                         تم إلغاء كلمة المرور السابقة وتشفير كلمة المرور الجديدة أحادياً لحسابك{' '}
                         <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400" dir="ltr">
-                          {resetInfo?.email}
+                          {resetInfo?.maskedEmail || resetIdentifier}
                         </span>
                         . لا يمكن لأي شخص الاطلاع عليها.
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleBackToLogin(resetInfo?.email)}
+                      onClick={() => handleBackToLogin(resetIdentifier)}
                       className="w-full min-h-[46px] py-3.5 px-4 bg-violet-600 hover:bg-violet-700 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-violet-600/20 transition-all"
                     >
                       <LogIn className="w-5 h-5" />
@@ -928,6 +1001,84 @@ export default function LoginPage() {
                       <span>تفعيل وتسجيل الدخول</span>
                     </>
                   )}
+                </button>
+              </motion.form>
+            ) : showTeacherClaim ? (
+              <motion.form
+                key="teacher-claim-form"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18 }}
+                onSubmit={handleClaimTeacherPassword}
+                className="space-y-5"
+              >
+                {error && (
+                  <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400 text-sm font-bold text-center">
+                    {error}
+                  </div>
+                )}
+                {successMsg && (
+                  <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-sm font-bold text-center">
+                    {successMsg}
+                  </div>
+                )}
+
+                <div className="p-4 rounded-2xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/60 text-xs text-slate-700 dark:text-slate-300 leading-relaxed flex items-start gap-3">
+                  <ShieldCheck className="w-5 h-5 text-violet-600 dark:text-violet-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-black text-slate-900 dark:text-white mb-1">التهيئة الأولية لحساب المعلم</p>
+                    <p className="font-semibold">
+                      أكّد كلمة المرور التي أدخلتها لحفظها بتشفير أحادي دائم لحساب المشرف العام.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-sm font-bold text-slate-700 dark:text-slate-300 ml-1 block">
+                    تأكيد كلمة مرور المعلم
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={teacherClaimConfirm}
+                      onChange={(e) => {
+                        setTeacherClaimConfirm(e.target.value);
+                        if (error) setError('');
+                      }}
+                      placeholder="أعد كتابة كلمة المرور للتأكيد"
+                      dir="ltr"
+                      className="w-full pl-11 pr-4 py-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 transition-all text-left"
+                    />
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full flex items-center justify-center gap-2 py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-lg shadow-emerald-500/20 transition-all disabled:opacity-70"
+                >
+                  {isLoading ? (
+                    <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-5 h-5" />
+                      <span>اعتماد كلمة المرور والدخول</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTeacherClaim(false);
+                    setError('');
+                    setSuccessMsg('');
+                  }}
+                  className="w-full py-2 text-xs font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors text-center"
+                >
+                  العودة لتسجيل الدخول
                 </button>
               </motion.form>
             ) : (

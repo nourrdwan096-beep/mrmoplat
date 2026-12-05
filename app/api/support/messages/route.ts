@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { getServerSession, VerifiedServerSession } from '@/lib/serverAuth';
+import { getServerSession, verifySameOriginRequest, VerifiedServerSession } from '@/lib/serverAuth';
 import { canAccessCourse } from '@/lib/assistantPermissions';
 import { parseSupportAttachments, serializeSupportAttachments } from '@/lib/supportAttachments';
 import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
@@ -123,6 +123,9 @@ export async function GET(req: NextRequest) {
 // POST: Add a new message (text and/or validated image attachments) + trigger real Web Push
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
     const session = await getServerSession();
     if (!session) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });

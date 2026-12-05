@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireStaffSession } from '@/lib/serverAuth';
+import { requireStaffSession, verifySameOriginRequest } from '@/lib/serverAuth';
 import { sendPushToFilteredStudents, sendPushToUsers } from '@/lib/webPushServer';
 
 export const dynamic = 'force-dynamic';
@@ -7,9 +7,20 @@ export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
+
     const staff = await requireStaffSession();
     if (!staff) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    if (!staff.isTeacher && !staff.assistantMatrix?.canSendMessages) {
+      return NextResponse.json(
+        { success: false, error: 'غير مصرح للمساعد بإرسال تنبيهات جماعية أو رسائل للطلاب' },
+        { status: 403 }
+      );
     }
 
     const body = await req.json();

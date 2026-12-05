@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { requireStaffSession } from '@/lib/serverAuth';
+import {
+  requireStaffSession,
+  verifySameOriginRequest,
+  canAssistantAccessCoursePerm,
+  canAssistantAccessAnyCoursePerm,
+} from '@/lib/serverAuth';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -16,6 +21,12 @@ export async function GET(req: NextRequest) {
     const courseId = searchParams.get('courseId');
     const code = searchParams.get('code');
 
+    if (!staff.isTeacher && courseId) {
+      if (!canAssistantAccessAnyCoursePerm(staff, courseId, ['canGenerateCodes', 'canViewCourseStudents'])) {
+        return NextResponse.json({ success: false, error: 'Forbidden', codes: [] }, { status: 403 });
+      }
+    }
+
     let query = supabaseAdmin
       .from('course_activation_codes')
       .select('*, courses(id, title, price)')
@@ -23,6 +34,14 @@ export async function GET(req: NextRequest) {
 
     if (courseId) {
       query = query.eq('course_id', courseId);
+    } else if (!staff.isTeacher && !staff.assistantMatrix?.canManageAllCourses) {
+      const allowed = (staff.assistantMatrix?.assignedCourseIds || []).filter((cid) =>
+        canAssistantAccessAnyCoursePerm(staff, cid, ['canGenerateCodes', 'canViewCourseStudents'])
+      );
+      if (allowed.length === 0) {
+        return NextResponse.json({ success: true, codes: [] });
+      }
+      query = query.in('course_id', allowed);
     }
 
     if (code) {
@@ -45,6 +64,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
+
     const staff = await requireStaffSession();
     if (!staff) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
@@ -55,6 +78,18 @@ export async function POST(req: NextRequest) {
 
     if (!codes || !Array.isArray(codes) || codes.length === 0) {
       return NextResponse.json({ success: false, error: 'No codes provided' }, { status: 400 });
+    }
+
+    if (!staff.isTeacher) {
+      for (const c of codes) {
+        const cid = c.courseId || c.course_id;
+        if (!cid || !canAssistantAccessCoursePerm(staff, cid, 'canGenerateCodes')) {
+          return NextResponse.json(
+            { success: false, error: 'غير مصرح للمساعد بإصدار أكواد تفعيل لهذا الكورس' },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     // Insert into Supabase using admin client (bypasses RLS)
@@ -87,6 +122,10 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
+
     const staff = await requireStaffSession();
     if (!staff) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
@@ -97,6 +136,20 @@ export async function DELETE(req: NextRequest) {
 
     if (!id) {
       return NextResponse.json({ success: false, error: 'Code id is required' }, { status: 400 });
+    }
+
+    if (!staff.isTeacher) {
+      const { data: codeRow } = await supabaseAdmin
+        .from('course_activation_codes')
+        .select('course_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (!codeRow?.course_id || !canAssistantAccessCoursePerm(staff, codeRow.course_id, 'canDeleteCodes')) {
+        return NextResponse.json(
+          { success: false, error: 'غير مصرح للمساعد بحذف أكواد هذا الكورس' },
+          { status: 403 }
+        );
+      }
     }
 
     const { error } = await supabaseAdmin

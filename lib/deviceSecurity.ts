@@ -538,11 +538,18 @@ function getCookie(name: string): string | null {
   return match ? decodeURIComponent(match[2]) : null;
 }
 
+function getClientCookieAttrs(extra: string): string {
+  const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  return isHttps
+    ? `${extra};path=/;SameSite=None;Secure;Partitioned`
+    : `${extra};path=/;SameSite=Lax`;
+}
+
 function setCookie(name: string, value: string, days = 3650): void {
   if (typeof document === 'undefined') return;
   const d = new Date();
   d.setTime(d.getTime() + days * 24 * 60 * 60 * 1000);
-  document.cookie = `${name}=${encodeURIComponent(value)};expires=${d.toUTCString()};path=/;SameSite=Lax`;
+  document.cookie = `${name}=${encodeURIComponent(value)};${getClientCookieAttrs(`expires=${d.toUTCString()}`)}`;
 }
 
 // Cache Storage Persistence Layer
@@ -857,13 +864,14 @@ export async function clearDeviceLock(): Promise<void> {
     sessionStorage.removeItem('mr_student_email');
     sessionStorage.removeItem('mr_student_phone');
 
-    document.cookie = 'mr_device_registered=; path=/; max-age=0';
-    document.cookie = 'mr_device_student_binding=; path=/; max-age=0';
-    document.cookie = 'mr_student_id=; path=/; max-age=0';
-    document.cookie = 'mr_student_email=; path=/; max-age=0';
-    document.cookie = 'mr_student_phone=; path=/; max-age=0';
-    document.cookie = 'mr_hw_device_fp=; path=/; max-age=0';
-    document.cookie = 'mr_radwan_user=; path=/; max-age=0';
+    const clearAttrs = getClientCookieAttrs('max-age=0');
+    document.cookie = `mr_device_registered=;${clearAttrs}`;
+    document.cookie = `mr_device_student_binding=;${clearAttrs}`;
+    document.cookie = `mr_student_id=;${clearAttrs}`;
+    document.cookie = `mr_student_email=;${clearAttrs}`;
+    document.cookie = `mr_student_phone=;${clearAttrs}`;
+    document.cookie = `mr_hw_device_fp=;${clearAttrs}`;
+    document.cookie = `mr_radwan_user=;${clearAttrs}`;
 
     try {
       if (window.indexedDB) {
@@ -959,11 +967,12 @@ export async function unlockDevicePermanently(): Promise<void> {
     sessionStorage.removeItem('mr_student_phone');
   } catch {}
 
-  document.cookie = 'mr_device_registered=; path=/; max-age=0';
-  document.cookie = 'mr_student_id=; path=/; max-age=0';
-  document.cookie = 'mr_student_email=; path=/; max-age=0';
-  document.cookie = 'mr_student_phone=; path=/; max-age=0';
-  document.cookie = 'mr_device_banned=; path=/; max-age=0';
+  const clearAttrs = getClientCookieAttrs('max-age=0');
+  document.cookie = `mr_device_registered=;${clearAttrs}`;
+  document.cookie = `mr_student_id=;${clearAttrs}`;
+  document.cookie = `mr_student_email=;${clearAttrs}`;
+  document.cookie = `mr_student_phone=;${clearAttrs}`;
+  document.cookie = `mr_device_banned=;${clearAttrs}`;
 
   try {
     if (window.indexedDB) {

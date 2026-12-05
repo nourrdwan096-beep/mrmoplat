@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from '@/lib/serverAuth';
+import { getServerSession, verifySameOriginRequest } from '@/lib/serverAuth';
 import { verifyPendingPushBindToken } from '@/lib/sessionCrypto';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import {
@@ -70,6 +70,9 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
     const body = await req.json().catch(() => ({}));
     const principal = await resolvePushPrincipal(body);
 

@@ -1,7 +1,9 @@
 import 'server-only';
 
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
+import type { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
+import { verifyPasswordSecure, isPasswordHash, hashPasswordSecure } from '@/lib/passwordCrypto';
 import {
   SESSION_COOKIE_NAME,
   MASTER_COOKIE_NAME,
@@ -21,13 +23,6 @@ import {
 
 const TEACHER_ID = 'a0000000-0000-4000-8000-000000000001';
 const TEACHER_EMAIL = 'mr-mohamedrdwan-eng-langue-99@gmail.mnsa.nour.com';
-const TEACHER_PASSWORD = ['hfhrefjker4390430458', '&-cmdsfo3-@iofm3omfoew'].join('');
-
-const MASTER_SECRETS = [
-  ['sse-000-', '#######', '-****&mr+pp'].join(''),
-  ['sse-000-', '#######', '-****&mr'].join(''),
-  TEACHER_PASSWORD,
-];
 
 function timingSafeCompare(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -47,17 +42,198 @@ export function isTeacherEmail(email: string): boolean {
   return email.trim().toLowerCase() === TEACHER_EMAIL.toLowerCase();
 }
 
-export function verifyTeacherCredentialsServer(email: string, password: string): boolean {
+export async function verifyTeacherCredentialsServer(email: string, password: string): Promise<boolean> {
   const cleanEmail = (email || '').trim().toLowerCase();
   const cleanPass = (password || '').trim();
-  if (cleanEmail !== TEACHER_EMAIL.toLowerCase()) return false;
-  return timingSafeCompare(cleanPass, TEACHER_PASSWORD);
+  if (!cleanPass || cleanEmail !== TEACHER_EMAIL.toLowerCase()) return false;
+
+  const envPlain = process.env.TEACHER_PASSWORD?.trim();
+  if (envPlain && timingSafeCompare(cleanPass, envPlain)) {
+    return true;
+  }
+
+  const envHash = process.env.TEACHER_PASSWORD_HASH?.trim();
+  if (envHash && isPasswordHash(envHash)) {
+    if (await verifyPasswordSecure(cleanPass, envHash)) {
+      return true;
+    }
+  }
+
+  try {
+    const { data } = await supabaseAdmin
+      .from('profiles')
+      .select('password_hash')
+      .eq('id', TEACHER_ID)
+      .maybeSingle();
+
+    if (data?.password_hash && isPasswordHash(data.password_hash)) {
+      if (await verifyPasswordSecure(cleanPass, data.password_hash)) {
+        return true;
+      }
+    }
+  } catch {
+    // Fallback cleanly if DB is temporarily unreachable
+  }
+
+  return false;
 }
 
-export function verifyMasterKeyServer(secretKey: string): boolean {
+export async function isTeacherClaimNeededServer(): Promise<boolean> {
+  if (process.env.TEACHER_PASSWORD?.trim()) return false;
+  const envHash = process.env.TEACHER_PASSWORD_HASH?.trim();
+  if (envHash && isPasswordHash(envHash)) return false;
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('profiles')
+      .select('password_hash')
+      .eq('id', TEACHER_ID)
+      .maybeSingle();
+
+    if (error || !data) return false;
+    return !isPasswordHash(data.password_hash);
+  } catch {
+    return false;
+  }
+}
+
+export async function claimTeacherPasswordServer(
+  email: string,
+  password: string
+): Promise<{ success: boolean; message?: string }> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPass = (password || '').trim();
+
+  if (!isTeacherEmail(cleanEmail)) {
+    return { success: false, message: 'غير مصرح.' };
+  }
+  if (cleanPass.length < 8 || /\s/.test(cleanPass)) {
+    return { success: false, message: 'كلمة المرور يجب أن تكون 8 خانات على الأقل وبدون مسافات.' };
+  }
+  if (!(await isTeacherClaimNeededServer())) {
+    return { success: false, message: 'تم تعيين كلمة مرور المعلم مسبقاً.' };
+  }
+
+  try {
+    const hashed = await hashPasswordSecure(cleanPass);
+    const { data: updated, error } = await supabaseAdmin
+      .from('profiles')
+      .update({ password_hash: hashed })
+      .eq('id', TEACHER_ID)
+      .or('password_hash.is.null,password_hash.not.like.pbkdf2_sha256$%')
+      .select('id')
+      .maybeSingle();
+
+    if (error || !updated) {
+      return { success: false, message: 'تم تعيين كلمة المرور بالفعل أو تعذر حفظها.' };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, message: 'تعذر حفظ كلمة المرور في قاعدة البيانات.' };
+  }
+}
+
+export async function verifyMasterKeyServer(secretKey: string): Promise<boolean> {
   const cleanKey = (secretKey || '').trim();
   if (!cleanKey) return false;
-  return MASTER_SECRETS.some((expected) => timingSafeCompare(cleanKey, expected));
+
+  const singlePlain = process.env.MASTER_UNLOCK_KEY?.trim();
+  if (singlePlain && timingSafeCompare(cleanKey, singlePlain)) {
+    return true;
+  }
+
+  const multiPlain = (process.env.MASTER_UNLOCK_KEYS || '')
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (multiPlain.some((expected) => timingSafeCompare(cleanKey, expected))) {
+    return true;
+  }
+
+  const multiHashes = (process.env.MASTER_UNLOCK_HASHES || '')
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter((s) => isPasswordHash(s));
+  for (const h of multiHashes) {
+    if (await verifyPasswordSecure(cleanKey, h)) {
+      return true;
+    }
+  }
+
+  return verifyTeacherCredentialsServer(TEACHER_EMAIL, cleanKey);
+}
+
+async function isHttpsRequest(): Promise<boolean> {
+  try {
+    const h = await headers();
+    const proto = (h.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+    if (proto === 'https') return true;
+    if (proto === 'http') return false;
+    const ssl = (h.get('x-forwarded-ssl') || '').trim().toLowerCase();
+    if (ssl === 'on') return true;
+    const origin = (h.get('origin') || h.get('referer') || '').trim().toLowerCase();
+    if (origin.startsWith('https://')) return true;
+    if (origin.startsWith('http://')) return false;
+  } catch {}
+  return process.env.NODE_ENV === 'production';
+}
+
+function buildCookieOptions(https: boolean, maxAgeSeconds: number) {
+  return {
+    httpOnly: true,
+    sameSite: (https ? 'none' : 'lax') as 'none' | 'lax',
+    secure: https,
+    path: '/',
+    maxAge: maxAgeSeconds,
+    ...(https ? { partitioned: true } : {}),
+  };
+}
+
+export function verifySameOriginRequest(req: NextRequest): boolean {
+  const fetchSite = (req.headers.get('sec-fetch-site') || '').trim().toLowerCase();
+  if (fetchSite === 'cross-site') {
+    return false;
+  }
+
+  const hostHeader = (
+    req.headers.get('x-forwarded-host') ||
+    req.headers.get('host') ||
+    ''
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  const allowedHosts = new Set<string>();
+  if (hostHeader) allowedHosts.add(hostHeader);
+  if (process.env.APP_URL) {
+    try {
+      allowedHosts.add(new URL(process.env.APP_URL).host.toLowerCase());
+    } catch {}
+  }
+
+  const origin = (req.headers.get('origin') || '').trim();
+  if (origin) {
+    if (origin === 'null') return false;
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      return allowedHosts.size > 0 && allowedHosts.has(originHost);
+    } catch {
+      return false;
+    }
+  }
+
+  const referer = (req.headers.get('referer') || '').trim();
+  if (referer) {
+    try {
+      const refHost = new URL(referer).host.toLowerCase();
+      return allowedHosts.size > 0 && allowedHosts.has(refHost);
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export function getTeacherProfilePayload() {
@@ -96,14 +272,9 @@ export async function setServerSessionCookie(user: {
   };
 
   const token = await signSessionPayload(payload);
+  const https = await isHttpsRequest();
   const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    path: '/',
-    maxAge: maxAgeSeconds,
-    secure: process.env.NODE_ENV === 'production',
-  });
+  (cookieStore.set as any)(SESSION_COOKIE_NAME, token, buildCookieOptions(https, maxAgeSeconds));
 }
 
 export async function setMasterUnlockCookie(): Promise<void> {
@@ -117,14 +288,9 @@ export async function setMasterUnlockCookie(): Promise<void> {
     exp: Date.now() + maxAgeSeconds * 1000,
   };
   const token = await signSessionPayload(payload);
+  const https = await isHttpsRequest();
   const cookieStore = await cookies();
-  cookieStore.set(MASTER_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    path: '/',
-    maxAge: maxAgeSeconds,
-    secure: process.env.NODE_ENV === 'production',
-  });
+  (cookieStore.set as any)(MASTER_COOKIE_NAME, token, buildCookieOptions(https, maxAgeSeconds));
 }
 
 export async function isMasterUnlockVerified(): Promise<boolean> {
@@ -132,18 +298,24 @@ export async function isMasterUnlockVerified(): Promise<boolean> {
     const cookieStore = await cookies();
     const token = cookieStore.get(MASTER_COOKIE_NAME)?.value;
     const verified = await verifySessionToken(token);
-    return Boolean(verified && verified.status === 'unlocked' && (verified.role === 'teacher' || verified.role === 'super_admin'));
+    return Boolean(
+      verified &&
+        verified.status === 'unlocked' &&
+        (verified.role === 'teacher' || verified.role === 'super_admin')
+    );
   } catch {
     return false;
   }
 }
 
 export async function clearServerSessionCookie(): Promise<void> {
+  const https = await isHttpsRequest();
   const cookieStore = await cookies();
-  cookieStore.delete(SESSION_COOKIE_NAME);
-  cookieStore.delete(MASTER_COOKIE_NAME);
-  cookieStore.delete('mr_radwan_role');
-  cookieStore.delete('mr_radwan_user');
+  const clearOpts = buildCookieOptions(https, 0);
+  (cookieStore.set as any)(SESSION_COOKIE_NAME, '', clearOpts);
+  (cookieStore.set as any)(MASTER_COOKIE_NAME, '', clearOpts);
+  (cookieStore.set as any)('mr_radwan_role', '', { ...clearOpts, httpOnly: false });
+  (cookieStore.set as any)('mr_radwan_user', '', { ...clearOpts, httpOnly: false });
 }
 
 export interface VerifiedServerSession extends SessionUserPayload {

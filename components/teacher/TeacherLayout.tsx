@@ -41,55 +41,59 @@ export function TeacherLayout({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
 
-  // Protected Route Logic with rock-solid session persistence on page reload
+  // Protected Route Logic reconciled with verified HttpOnly server session
   useEffect(() => {
-    // 1. Direct synchronous check of localStorage and cookie
-    let resolvedRole = currentRole;
-    if (resolvedRole !== 'teacher' && resolvedRole !== 'super_admin' && typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('mr_radwan_current_user');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (parsed.role === 'teacher' || parsed.role === 'super_admin') {
-            resolvedRole = parsed.role;
-          }
-        }
-        if (resolvedRole !== 'teacher' && resolvedRole !== 'super_admin') {
-          const match = document.cookie.match(/(^|;)\s*mr_radwan_role=([^;]+)/);
-          if (match && (match[2] === 'teacher' || match[2] === 'super_admin')) {
-            resolvedRole = match[2] as any;
-          }
-        }
-      } catch {}
-    }
+    let active = true;
 
-    if (resolvedRole === 'teacher' || resolvedRole === 'super_admin') {
-      setIsCheckingAuth(false);
-      return;
-    }
-
-    // Only redirect if definitely not a teacher after hydration check
-    const timeout = setTimeout(() => {
-      let finalCheck = currentRole;
-      try {
-        const stored = localStorage.getItem('mr_radwan_current_user');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (parsed.role === 'teacher' || parsed.role === 'super_admin') {
-            finalCheck = parsed.role;
+    async function verifySession() {
+      let resolvedRole = currentRole;
+      if (resolvedRole !== 'teacher' && resolvedRole !== 'super_admin' && typeof window !== 'undefined') {
+        try {
+          const stored = localStorage.getItem('mr_radwan_current_user');
+          if (stored) {
+            const parsed = JSON.parse(stored);
+            if (parsed.role === 'teacher' || parsed.role === 'super_admin') {
+              resolvedRole = parsed.role;
+            }
           }
-        }
-      } catch {}
-
-      if (finalCheck !== 'teacher' && finalCheck !== 'super_admin') {
-        router.push('/login');
-      } else {
-        setIsCheckingAuth(false);
+          if (resolvedRole !== 'teacher' && resolvedRole !== 'super_admin') {
+            const match = document.cookie.match(/(^|;)\s*mr_radwan_role=([^;]+)/);
+            if (match && (match[2] === 'teacher' || match[2] === 'super_admin')) {
+              resolvedRole = match[2] as any;
+            }
+          }
+        } catch {}
       }
-    }, 200);
 
-    return () => clearTimeout(timeout);
-  }, [currentRole, router]);
+      if (resolvedRole === 'teacher' || resolvedRole === 'super_admin') {
+        if (active) setIsCheckingAuth(false);
+        return;
+      }
+
+      try {
+        const { getVerifiedSessionAction } = await import('@/app/actions/studentActions');
+        const verified = await getVerifiedSessionAction();
+        if (!active) return;
+
+        if (verified.authenticated && (verified.user?.role === 'teacher' || verified.user?.role === 'super_admin')) {
+          setIsCheckingAuth(false);
+          return;
+        }
+      } catch {}
+
+      if (!active) return;
+      const fullTarget =
+        typeof window !== 'undefined'
+          ? `${window.location.pathname}${window.location.search || ''}`
+          : pathname || '/teacher';
+      router.replace(`/login?redirect=${encodeURIComponent(fullTarget)}`);
+    }
+
+    verifySession();
+    return () => {
+      active = false;
+    };
+  }, [currentRole, pathname, router]);
 
   // If still verifying on initial reload, check local storage directly
   if (isCheckingAuth && currentRole !== 'teacher' && currentRole !== 'super_admin') {
@@ -213,7 +217,7 @@ export function TeacherLayout({ children }: { children: React.ReactNode }) {
         {/* Footer */}
         <footer className="py-6 text-center border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 mt-auto">
           <p className="text-sm font-bold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2">
-            Built With Developer & designer NOUR M. EL-SAIED 💚 💚
+            Built With Developer & Designer NOUR M. EL-SAIED 💚 💚
           </p>
         </footer>
       </main>

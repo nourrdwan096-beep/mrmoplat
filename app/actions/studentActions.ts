@@ -14,6 +14,8 @@ import {
   setServerSessionCookie,
   clearServerSessionCookie,
   verifyTeacherCredentialsServer,
+  isTeacherClaimNeededServer,
+  claimTeacherPasswordServer,
   verifyMasterKeyServer,
   setMasterUnlockCookie,
   isMasterUnlockVerified,
@@ -30,7 +32,7 @@ export async function verifyMasterKeyAction(secretKey: string) {
   if (!session) {
     return { success: false, message: 'غير مصرح. يرجى تسجيل الدخول كمعلم أو مساعد.' };
   }
-  const isValid = verifyMasterKeyServer(secretKey);
+  const isValid = await verifyMasterKeyServer(secretKey);
   if (!isValid) {
     return { success: false, message: 'كلمة السر الرئيسية غير صحيحة! يرجى إدخال المفتاح السري المعتمد.' };
   }
@@ -38,6 +40,38 @@ export async function verifyMasterKeyAction(secretKey: string) {
     await setMasterUnlockCookie();
   }
   return { success: true };
+}
+
+export async function claimTeacherPasswordAction(
+  email: string,
+  password: string,
+  confirmPassword: string
+) {
+  const cleanPass = (password || '').trim();
+  const cleanConfirm = (confirmPassword || '').trim();
+  if (cleanPass !== cleanConfirm) {
+    return { success: false, message: 'كلمتا المرور غير متطابقتين.' };
+  }
+
+  const claimed = await claimTeacherPasswordServer(email, cleanPass);
+  if (!claimed.success) {
+    return { success: false, message: claimed.message || 'تعذر تعيين كلمة المرور.' };
+  }
+
+  const teacherProfile = getTeacherProfilePayload();
+  await setServerSessionCookie({
+    id: teacherProfile.id,
+    role: 'teacher',
+    email: teacherProfile.email,
+    fullName: teacherProfile.fullName,
+    status: 'active',
+  });
+
+  return {
+    success: true,
+    user: teacherProfile,
+    message: 'تم تعيين كلمة مرور المعلم وحفظها بتشفير أحادي بأمان.',
+  };
 }
 
 export async function logoutServerAction() {
@@ -258,7 +292,7 @@ export async function fetchStudentsAction(masterKey?: string) {
     const cleanKey = (masterKey || '').trim();
     const hasCookieUnlock = await isMasterUnlockVerified();
     const canRevealEmails =
-      session.isTeacher && (hasCookieUnlock || Boolean(cleanKey && verifyMasterKeyServer(cleanKey)));
+      session.isTeacher && (hasCookieUnlock || Boolean(cleanKey && (await verifyMasterKeyServer(cleanKey))));
 
     const { data, error } = await supabaseAdmin
       .from('profiles')
@@ -329,7 +363,7 @@ export async function revealStudentPasswordsAction(masterKey: string) {
       return { success: false, message: 'غير مصرح. كشف البريد الإلكتروني متاح للمعلم فقط.' };
     }
 
-    const isKeyValid = verifyMasterKeyServer(masterKey);
+    const isKeyValid = await verifyMasterKeyServer(masterKey);
     if (!isKeyValid) {
       return { success: false, message: 'المفتاح السري غير صحيح.' };
     }
@@ -1639,7 +1673,7 @@ export async function loginAction(
 
     // 0. Server-Authoritative Super Admin (Teacher) Verification
     if (isTeacherEmail(cleanEmail)) {
-      if (verifyTeacherCredentialsServer(cleanEmail, cleanPass)) {
+      if (await verifyTeacherCredentialsServer(cleanEmail, cleanPass)) {
         const teacherProfile = getTeacherProfilePayload();
         await setServerSessionCookie({
           id: teacherProfile.id,
@@ -1652,6 +1686,13 @@ export async function loginAction(
           success: true,
           user: teacherProfile,
           message: 'مرحباً بك يا مستر محمد رضوان، تم تسجيل الدخول بنجاح إلى لوحة الإدارة.',
+        };
+      }
+      if (await isTeacherClaimNeededServer()) {
+        return {
+          success: false,
+          requiresTeacherClaim: true,
+          message: 'حساب المعلم غير مهيأ بكلمة مرور بعد؛ أكّد كلمة المرور أدناه لتعيينها لأول مرة بأمان.',
         };
       }
       return { success: false, message: 'كلمة المرور غير صحيحة لحساب المعلم.' };
@@ -2929,8 +2970,8 @@ function buildPasswordResetWhatsappUrl(student: { full_name: string; email: stri
     'مرحباً مستر محمد رضوان أنا نسيت كلمة المرور الخاصة بي، ممكن حضرتك تسمح لي بإنشاء كلمة مرور جديدة؟',
     '',
     `• اسم الطالب: ${student.full_name}`,
-    `• البريد الإلكتروني المسجل: ${student.email}`,
-    `• رقم الهاتف المسجل: ${student.phone}`,
+    `• البريد الإلكتروني المسجل: ${maskEmail(student.email)}`,
+    `• رقم الهاتف المسجل: ${maskPhone(student.phone)}`,
   ].join('\n');
   return `https://wa.me/${TEACHER_RESET_WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
 }
@@ -3096,9 +3137,7 @@ export async function requestOrCheckPasswordResetAction(params: {
         success: true,
         status: 'approved' as const,
         requestId: d.requestId || activeApproved.id,
-        studentId: student.id,
         studentName: student.full_name,
-        email: student.email,
         maskedEmail: maskEmail(student.email),
         expiresAt: d.expiresAt,
         approvedAt: d.approvedAt,
@@ -3122,11 +3161,8 @@ export async function requestOrCheckPasswordResetAction(params: {
         status: 'pending' as const,
         alreadyRequested: true,
         requestId: d.requestId || activePending.id,
-        studentId: student.id,
         studentName: student.full_name,
-        studentEmail: student.email,
         maskedEmail: maskEmail(student.email),
-        studentPhone: student.phone,
         whatsappUrl,
         requestedAt: activePending.created_at,
         message: 'طلبك مسجل بالفعل في لوحة المعلم وبانتظار موافقة مستر محمد رضوان. يمكنك أيضاً إرسال تذكير عبر واتساب.',
@@ -3222,11 +3258,8 @@ export async function requestOrCheckPasswordResetAction(params: {
       status: 'pending' as const,
       alreadyRequested: false,
       requestId,
-      studentId: student.id,
       studentName: student.full_name,
-      studentEmail: student.email,
       maskedEmail: maskEmail(student.email),
-      studentPhone: student.phone,
       whatsappUrl,
       requestedAt: nowIso,
       message: 'تم إرسال طلبك مباشرة إلى لوحة مستر محمد رضوان على المنصة! يمكنك أيضاً مراسلته على واتساب بالرسالة الجاهزة لتسريع الموافقة.',
@@ -3397,7 +3430,7 @@ export async function completeStudentPasswordResetAction(params: {
 
     return {
       success: true,
-      email: student.email,
+      maskedEmail: maskEmail(student.email),
       message: 'تم حفظ كلمة المرور الجديدة وتشفيرها بنجاح، وإلغاء كلمة المرور السابقة نهائياً!',
     };
   } catch (err: any) {

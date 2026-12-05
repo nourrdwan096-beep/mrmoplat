@@ -10,17 +10,18 @@ export interface SessionUserPayload {
   exp: number;
 }
 
-function getSessionSecretString(): string {
+function getSessionSecretString(): string | null {
   const envSecret =
     process.env.SESSION_SECRET?.trim() ||
     process.env.SUPABASE_SECRET_KEY?.trim() ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    '';
 
-  if (envSecret && envSecret.length >= 16) {
+  if (envSecret.length >= 16) {
     return `mr_radwan_sess_v1:${envSecret}`;
   }
 
-  return ['mr', 'radwan', 'easy', 'english', '2030', 'hmac', 'session', 'guard'].join('_');
+  return null;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -28,7 +29,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function base64UrlToBytes(b64Url: string): Uint8Array {
@@ -45,10 +46,14 @@ async function importHmacKey(): Promise<CryptoKey | null> {
   if (typeof globalThis === 'undefined' || !globalThis.crypto?.subtle) {
     return null;
   }
+  const secret = getSessionSecretString();
+  if (!secret) {
+    return null;
+  }
   const enc = new TextEncoder();
   return globalThis.crypto.subtle.importKey(
     'raw',
-    enc.encode(getSessionSecretString()),
+    enc.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign', 'verify']
@@ -61,7 +66,7 @@ export async function signSessionPayload(payload: SessionUserPayload): Promise<s
   const payloadB64 = bytesToBase64Url(payloadBytes);
   const key = await importHmacKey();
   if (!key) {
-    throw new Error('Web Crypto subtle API unavailable');
+    throw new Error('Server session signing secret is not configured');
   }
   const signatureBuffer = await globalThis.crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
   const sigB64 = bytesToBase64Url(new Uint8Array(signatureBuffer));

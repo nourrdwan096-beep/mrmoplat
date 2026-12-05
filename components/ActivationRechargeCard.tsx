@@ -65,7 +65,13 @@ export default function ActivationRechargeCard({
       `3. الصق الكود أعلاه واضغط (تفعيل الكود).\n` +
       `⚠️ ملاحظة أمنية: هذا الكود مخصص لحسابك ويعمل وفقاً للحد المعتمد للكورس (${(course?.maxDevices ?? 3) >= 1000 ? 'مفتوح بدون قيود' : (course?.maxDevices ?? 3) === 1 ? 'جهاز واحد فقط' : (course?.maxDevices ?? 3) === 2 ? 'جهازين بحد أقصى' : `${course?.maxDevices ?? 3} أجهزة بحد أقصى`})، وتُحتسب المتصفحات على نفس الجهاز كجهاز واحد.`
     );
-    window.open(`https://wa.me/?text=${message}`, '_blank');
+    const link = document.createElement('a');
+    link.href = `https://wa.me/?text=${message}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   const handlePrintSingle = (e: React.MouseEvent) => {

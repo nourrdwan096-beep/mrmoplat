@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { requireStudentOrStaffSession } from '@/lib/serverAuth';
+import { requireStudentOrStaffSession, verifySameOriginRequest } from '@/lib/serverAuth';
 import { bindCoursePrimaryDeviceServer } from '@/app/actions/studentActions';
 
 export const dynamic = 'force-dynamic';
@@ -41,6 +41,9 @@ export async function GET(req: NextRequest) {
 // POST: Add or update an enrollment (students can self-enroll ONLY in explicitly free courses)
 export async function POST(req: NextRequest) {
   try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, message: 'Forbidden origin' }, { status: 403 });
+    }
     const body = await req.json();
     const { studentId, courseId, paymentMethod = 'free', amountPaid = 0, deviceContext } = body;
 

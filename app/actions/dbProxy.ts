@@ -8,7 +8,6 @@ import {
   canAssistantAccessCoursePerm,
   canAssistantAccessAnyCoursePerm,
 } from '@/lib/serverAuth';
-import { randomBytes } from 'node:crypto';
 import { getItemTypePermissionKey } from '@/lib/assistantPermissions';
 import { signHonorCertificate, verifyHonorCertificateCode } from '@/lib/certificateCrypto';
 import { deobfuscateVideoIdentifier, extractCleanVideoId } from '@/lib/videoService';
@@ -51,6 +50,12 @@ async function assertProxyAccess(
       throw new Error('غير مصرح بهذه العملية الإدارية');
     }
     if (!staff.isTeacher) {
+      if (table === 'teacher_schedules_and_notes') {
+        throw new Error('ملاحظات وجدول المعلم متاحة للمعلم فقط');
+      }
+      if (table === 'audit_logs') {
+        throw new Error('سجلات التدقيق الحساسة متاحة للمعلم فقط');
+      }
       if (table === 'announcements' && op !== 'select' && !staff.assistantMatrix?.canPublishAnnouncements) {
         throw new Error('غير مصرح للمساعد بنشر أو تعديل الإعلانات');
       }
@@ -62,13 +67,19 @@ async function assertProxyAccess(
             if (cid && !canAssistantAccessCoursePerm(staff, cid, 'canDeleteCodes')) {
               throw new Error('غير مصرح للمساعد بحذف أكواد التفعيل');
             }
+          } else if (op === 'select') {
+            if (cid && !canAssistantAccessAnyCoursePerm(staff, cid, ['canGenerateCodes', 'canViewCourseStudents'])) {
+              throw new Error('غير مصرح للمساعد بعرض أكواد التفعيل لهذا الكورس');
+            }
           } else if (op === 'write' && cid) {
             if (!canAssistantAccessCoursePerm(staff, cid, 'canGenerateCodes')) {
-              throw new Error('غير مصرح للمساعد بإصدار أكواد تفعيل لهذا الكورس');
+              throw new Error('غير مصرح للمساعد بإصدار أو تعديل أكواد تفعيل لهذا الكورس');
             }
           }
         }
       }
+    } else if (table === 'audit_logs' && op !== 'select') {
+      throw new Error('تعديل سجلات التدقيق غير مسموح عبر هذه الواجهة');
     }
     return staff;
   }
@@ -274,6 +285,20 @@ export async function proxyInsert(table: string, payload: any) {
 
 export async function proxyUpdate(table: string, match: Record<string, any>, payload: any) {
   const session = await assertProxyAccess(table, match, 'write');
+  if (table === 'course_activation_codes' && !session.isTeacher) {
+    let targetCourseId = match?.course_id || match?.courseId;
+    if (!targetCourseId && match?.id) {
+      const { data: codeRow } = await supabaseAdmin
+        .from('course_activation_codes')
+        .select('course_id')
+        .eq('id', match.id)
+        .maybeSingle();
+      targetCourseId = codeRow?.course_id;
+    }
+    if (!targetCourseId || !canAssistantAccessCoursePerm(session, targetCourseId, 'canGenerateCodes')) {
+      throw new Error('غير مصرح للمساعد بتعديل أكواد هذا الكورس');
+    }
+  }
   const safeMatch =
     table === 'student_item_progress' && !session.isStaff
       ? { ...match, student_id: session.id }
@@ -288,13 +313,17 @@ export async function proxyUpdate(table: string, match: Record<string, any>, pay
 
 export async function proxyDelete(table: string, match: Record<string, any>) {
   const session = await assertProxyAccess(table, match, 'delete');
-  if (table === 'course_activation_codes' && !session.isTeacher && match?.id) {
-    const { data: codeRow } = await supabaseAdmin
-      .from('course_activation_codes')
-      .select('course_id')
-      .eq('id', match.id)
-      .maybeSingle();
-    if (!codeRow?.course_id || !canAssistantAccessCoursePerm(session, codeRow.course_id, 'canDeleteCodes')) {
+  if (table === 'course_activation_codes' && !session.isTeacher) {
+    let targetCourseId = match?.course_id || match?.courseId;
+    if (!targetCourseId && match?.id) {
+      const { data: codeRow } = await supabaseAdmin
+        .from('course_activation_codes')
+        .select('course_id')
+        .eq('id', match.id)
+        .maybeSingle();
+      targetCourseId = codeRow?.course_id;
+    }
+    if (!targetCourseId || !canAssistantAccessCoursePerm(session, targetCourseId, 'canDeleteCodes')) {
       throw new Error('غير مصرح للمساعد بحذف هذا الكود');
     }
   }
@@ -317,6 +346,18 @@ export async function proxySelect(table: string, match?: Record<string, any>, or
       ? { ...(match || {}), student_id: session.id }
       : match;
   let query = supabaseAdmin.from(table).select('*');
+  if (table === 'audit_logs') {
+    query = query.neq('target_entity', 'web_push_vapid_config');
+  }
+  if (table === 'course_activation_codes' && !session.isTeacher && !session.assistantMatrix?.canManageAllCourses) {
+    const allowedCourses = (session.assistantMatrix?.assignedCourseIds || []).filter((cid) =>
+      canAssistantAccessAnyCoursePerm(session, cid, ['canGenerateCodes', 'canViewCourseStudents'])
+    );
+    if (allowedCourses.length === 0) {
+      return [];
+    }
+    query = query.in('course_id', allowedCourses);
+  }
   if (safeMatch) {
     query = query.match(safeMatch);
   }
@@ -2536,6 +2577,17 @@ export async function markCodeUsedServer(codeId: string, studentId: string, nowI
     const staff = await requireStaffSession();
     if (!staff) return false;
 
+    if (!staff.isTeacher) {
+      const { data: codeRow } = await supabaseAdmin
+        .from('course_activation_codes')
+        .select('course_id')
+        .eq('id', codeId)
+        .maybeSingle();
+      if (!codeRow?.course_id || !canAssistantAccessCoursePerm(staff, codeRow.course_id, 'canGenerateCodes')) {
+        return false;
+      }
+    }
+
     const { error } = await supabaseAdmin
       .from('course_activation_codes')
       .update({
@@ -3240,17 +3292,20 @@ export async function resolveVideoPlaybackTicketServer(
       return { success: false, error: 'رابط الفيديو غير مهيأ أو غير صالح للتشغيل.' };
     }
 
-    const maskBytes = randomBytes(cleanId.length);
+    const maskBytes = new Uint8Array(cleanId.length);
+    globalThis.crypto.getRandomValues(maskBytes);
     let sealedHex = '';
+    let maskHex = '';
     for (let idx = 0; idx < cleanId.length; idx++) {
       const xored = cleanId.charCodeAt(idx) ^ maskBytes[idx];
       sealedHex += xored.toString(16).padStart(2, '0');
+      maskHex += maskBytes[idx].toString(16).padStart(2, '0');
     }
 
     return {
       success: true,
       sealedPayload: sealedHex,
-      mask: maskBytes.toString('hex'),
+      mask: maskHex,
       durationMinutes: Number(itemRow.duration_minutes) || 0,
       sourceType: itemRow.video_source_type === 'direct_youtube' ? 'direct_youtube' : 'internal_secured',
     };

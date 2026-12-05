@@ -10,7 +10,8 @@ interface AuthContextType {
   deviceFingerprint: string;
   isDeviceBanned: boolean;
   isDeviceAlreadyRegistered: boolean;
-  loginWithCredentials: (email: string, pass: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; student?: any; pendingPushToken?: string }>;
+  loginWithCredentials: (email: string, pass: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string }>;
+  claimTeacherPassword: (email: string, pass: string, confirmPass: string) => Promise<{ success: boolean; message: string }>;
   logout: () => void;
   registerStudent: (studentData: Partial<UserProfile> & { password?: string }) => Promise<{ success: boolean; message: string; requiresOtp?: boolean }>;
   verifyOtp: (otp: string) => boolean;
@@ -131,6 +132,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // fallback defaults
   }
 
+  const getClientCookieAttrs = (maxAgeSeconds: number) => {
+    const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    return isHttps
+      ? `path=/; max-age=${maxAgeSeconds}; SameSite=None; Secure; Partitioned`
+      : `path=/; max-age=${maxAgeSeconds}; SameSite=Lax`;
+  };
+
   const logout = () => {
     localStorage.removeItem('mr_radwan_current_user');
     localStorage.removeItem('mr_device_student_binding');
@@ -145,12 +153,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sessionStorage.removeItem('mr_student_phone');
     sessionStorage.removeItem('mr_radwan_master_unlocked');
     try {
-      document.cookie = 'mr_radwan_role=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'mr_radwan_user=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'mr_device_student_binding=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'mr_student_id=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'mr_student_email=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'mr_student_phone=; path=/; max-age=0; SameSite=Lax';
+      const clearAttrs = getClientCookieAttrs(0);
+      document.cookie = `mr_radwan_role=; ${clearAttrs}`;
+      document.cookie = `mr_radwan_user=; ${clearAttrs}`;
+      document.cookie = `mr_device_student_binding=; ${clearAttrs}`;
+      document.cookie = `mr_student_id=; ${clearAttrs}`;
+      document.cookie = `mr_student_email=; ${clearAttrs}`;
+      document.cookie = `mr_student_phone=; ${clearAttrs}`;
     } catch {}
     notifyAuth();
     clearAllClientCache();
@@ -184,7 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const loginWithCredentials = async (email: string, pass: string): Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; student?: any; pendingPushToken?: string }> => {
+  const loginWithCredentials = async (email: string, pass: string): Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = pass.trim();
 
@@ -235,8 +244,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           localStorage.setItem('mr_radwan_current_user', JSON.stringify(userToStore));
           try {
-            document.cookie = `mr_radwan_role=${userToStore.role}; path=/; max-age=31536000; SameSite=Lax`;
-            document.cookie = `mr_radwan_user=${encodeURIComponent(JSON.stringify(userToStore))}; path=/; max-age=31536000; SameSite=Lax`;
+            const setAttrs = getClientCookieAttrs(31536000);
+            document.cookie = `mr_radwan_role=${userToStore.role}; ${setAttrs}`;
+            document.cookie = `mr_radwan_user=${encodeURIComponent(JSON.stringify(userToStore))}; ${setAttrs}`;
           } catch {}
           notifyAuth();
           clearAllClientCache();
@@ -282,10 +292,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      if ((res as any)?.requiresTeacherClaim) {
+        return {
+          success: false,
+          requiresTeacherClaim: true,
+          message: res.message || 'حساب المعلم غير مهيأ بكلمة مرور بعد.',
+        };
+      }
+
       return { success: false, message: res.message || 'بيانات الدخول غير صحيحة.' };
     } catch (error) {
       console.error('Login action failed:', error);
       return { success: false, message: 'حدث خطأ أثناء محاولة الاتصال بالخادم.' };
+    }
+  };
+
+  const claimTeacherPassword = async (email: string, pass: string, confirmPass: string) => {
+    try {
+      const { claimTeacherPasswordAction } = await import('@/app/actions/studentActions');
+      const res = await claimTeacherPasswordAction(email, pass, confirmPass);
+      if (res.success && res.user) {
+        const userToStore: any = { ...res.user };
+        localStorage.setItem('mr_radwan_current_user', JSON.stringify(userToStore));
+        try {
+          const setAttrs = getClientCookieAttrs(31536000);
+          document.cookie = `mr_radwan_role=${userToStore.role}; ${setAttrs}`;
+          document.cookie = `mr_radwan_user=${encodeURIComponent(JSON.stringify(userToStore))}; ${setAttrs}`;
+        } catch {}
+        notifyAuth();
+        clearAllClientCache();
+        return {
+          success: true,
+          message: res.message || 'تم تعيين كلمة مرور المعلم وتسجيل الدخول بنجاح.',
+        };
+      }
+      return { success: false, message: res.message || 'تعذر تعيين كلمة المرور.' };
+    } catch {
+      return { success: false, message: 'حدث خطأ أثناء تعيين كلمة مرور المعلم.' };
     }
   };
 
@@ -394,6 +437,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isDeviceBanned,
         isDeviceAlreadyRegistered,
         loginWithCredentials,
+        claimTeacherPassword,
         logout,
         registerStudent,
         verifyOtp,

@@ -29,6 +29,7 @@ export default function CoverImageSelector({ value, onChange, defaultTitle }: Co
   const [templateCategory, setTemplateCategory] = useState<string>('all');
   const [urlInput, setUrlInput] = useState('');
   const [dragActive, setDragActive] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Filter templates
@@ -46,13 +47,14 @@ export default function CoverImageSelector({ value, onChange, defaultTitle }: Co
   };
 
   const processFile = (file: File) => {
+    setUploadError('');
     if (!file.type.startsWith('image/')) {
-      alert('يرجى اختيار ملف صورة صالح (PNG, JPG, WEBP, SVG)');
+      setUploadError('يرجى اختيار ملف صورة صالح (PNG, JPG, WEBP, SVG)');
       return;
     }
 
     if (file.size > 15 * 1024 * 1024) {
-      alert('حجم الصورة كبير جداً. يرجى اختيار صورة أقل من 15 ميجابايت.');
+      setUploadError('حجم الصورة كبير جداً. يرجى اختيار صورة أقل من 15 ميجابايت.');
       return;
     }
 
@@ -249,6 +251,11 @@ export default function CoverImageSelector({ value, onChange, defaultTitle }: Co
             <Upload className="w-3.5 h-3.5" />
             استعراض ملفات الجهاز
           </button>
+          {uploadError && (
+            <p className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+              {uploadError}
+            </p>
+          )}
         </div>
       )}
 

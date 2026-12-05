@@ -3,7 +3,7 @@ import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/sessionCrypto';
 
 export async function middleware(req: NextRequest) {
   try {
-    const { pathname } = req.nextUrl;
+    const { pathname, search } = req.nextUrl;
 
     const isTeacherRoute = pathname.startsWith('/teacher');
     const isAssistantRoute = pathname.startsWith('/assistant');
@@ -19,7 +19,7 @@ export async function middleware(req: NextRequest) {
 
     if (!session) {
       const loginUrl = new URL('/login', req.url);
-      loginUrl.searchParams.set('redirect', pathname);
+      loginUrl.searchParams.set('redirect', `${pathname}${search || ''}`);
       return NextResponse.redirect(loginUrl);
     }
 

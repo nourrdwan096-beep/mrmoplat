@@ -54,12 +54,30 @@ export function AssistantLayout({ children }: { children: React.ReactNode }) {
     let isMounted = true;
 
     async function loadAssistant() {
-      if (currentRole !== 'assistant' && currentRole !== 'teacher' && currentRole !== 'super_admin') {
-        router.push('/login');
+      let effectiveRole = currentRole;
+
+      if (effectiveRole !== 'assistant' && effectiveRole !== 'teacher' && effectiveRole !== 'super_admin') {
+        try {
+          const { getVerifiedSessionAction } = await import('@/app/actions/studentActions');
+          const verified = await getVerifiedSessionAction();
+          if (verified.authenticated && verified.user?.role) {
+            effectiveRole = verified.user.role;
+          }
+        } catch {}
+      }
+
+      if (!isMounted) return;
+
+      if (effectiveRole !== 'assistant' && effectiveRole !== 'teacher' && effectiveRole !== 'super_admin') {
+        const fullTarget =
+          typeof window !== 'undefined'
+            ? `${window.location.pathname}${window.location.search || ''}`
+            : pathname || '/assistant';
+        router.replace(`/login?redirect=${encodeURIComponent(fullTarget)}`);
         return;
       }
 
-      if (currentRole === 'assistant' && currentUser?.id) {
+      if (effectiveRole === 'assistant') {
         try {
           const res = await fetchMyAssistantProfileCached();
           if (isMounted && res.success && res.data) {
@@ -76,7 +94,7 @@ export function AssistantLayout({ children }: { children: React.ReactNode }) {
     return () => {
       isMounted = false;
     };
-  }, [currentRole, currentUser, router]);
+  }, [currentRole, currentUser, pathname, router]);
 
   if (loading) {
     return (
