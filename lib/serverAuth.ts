@@ -7,14 +7,14 @@ import { verifyPasswordSecure, isPasswordHash, hashPasswordSecure } from '@/lib/
 import {
   SESSION_COOKIE_NAME,
   MASTER_COOKIE_NAME,
-  SessionUserPayload,
+  type SessionUserPayload,
   signSessionPayload,
   verifySessionToken,
 } from '@/lib/sessionCrypto';
 import {
-  AssistantPermissionsConfig,
-  CourseGranularPermissions,
-  StudentGranularPermissions,
+  type AssistantPermissionsConfig,
+  type CourseGranularPermissions,
+  type StudentGranularPermissions,
   canAccessCourse,
   hasAnyStudentPermission,
   normalizeAssistantPermissions,

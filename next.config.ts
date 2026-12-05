@@ -38,6 +38,22 @@ const nextConfig: NextConfig = {
         ignored: /.*/,
       };
     }
+
+    if (!dev) {
+      config.optimization = {
+        ...config.optimization,
+        concatenateModules: false,
+      };
+      config.resolve = {
+        ...config.resolve,
+        extensionAlias: {
+          ...(config.resolve?.extensionAlias || {}),
+          '.js': ['.ts', '.tsx', '.js'],
+          '.jsx': ['.tsx', '.jsx'],
+        },
+      };
+    }
+
     return config;
   },
 };

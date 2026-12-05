@@ -4,7 +4,7 @@ import {
   getServerSession,
   requireStaffSession,
   verifySameOriginRequest,
-  VerifiedServerSession,
+  type VerifiedServerSession,
 } from '@/lib/serverAuth';
 import { canAccessCourse } from '@/lib/assistantPermissions';
 import {

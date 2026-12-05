@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { getServerSession, verifySameOriginRequest, VerifiedServerSession } from '@/lib/serverAuth';
+import { getServerSession, verifySameOriginRequest, type VerifiedServerSession } from '@/lib/serverAuth';
 import { canAccessCourse } from '@/lib/assistantPermissions';
 import { parseSupportAttachments, serializeSupportAttachments } from '@/lib/supportAttachments';
 import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';

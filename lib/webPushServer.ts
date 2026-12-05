@@ -2,8 +2,8 @@ import 'server-only';
 
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import {
-  AssistantPermissionsConfig,
-  StudentGranularPermissions,
+  type AssistantPermissionsConfig,
+  type StudentGranularPermissions,
   canAccessCourse,
   normalizeAssistantPermissions,
 } from '@/lib/assistantPermissions';
