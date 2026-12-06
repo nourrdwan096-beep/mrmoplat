@@ -13,7 +13,7 @@ interface AuthContextType {
   isDeviceAlreadyRegistered: boolean;
   loginWithCredentials: (email: string, pass: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string }>;
   claimTeacherPassword: (email: string, pass: string, confirmPass: string) => Promise<{ success: boolean; message: string }>;
-  logout: () => void;
+  logout: () => Promise<void> | void;
   registerStudent: (studentData: Partial<UserProfile> & { password?: string }) => Promise<{ success: boolean; message: string; requiresOtp?: boolean }>;
   verifyOtp: (otp: string) => boolean;
   isPolicyAccepted: boolean;
@@ -45,8 +45,30 @@ function subscribeAuth(callback: () => void) {
   };
 }
 
+let explicitlyLoggedOut = false;
+
+function clearAllClientCookieVariants(names: string[]) {
+  if (typeof document === 'undefined') return;
+  const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const expired = 'path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  for (const name of names) {
+    try {
+      document.cookie = `${name}=; ${expired}`;
+      document.cookie = `${name}=; ${expired}; SameSite=Lax`;
+      if (isHttps) {
+        document.cookie = `${name}=; ${expired}; SameSite=None; Secure`;
+        document.cookie = `${name}=; ${expired}; SameSite=None; Secure; Partitioned`;
+      }
+    } catch {}
+  }
+}
+
 function getUserSnapshot(): string {
   if (typeof window === 'undefined') return '';
+  if (explicitlyLoggedOut) return '';
+  try {
+    if (sessionStorage.getItem('mr_radwan_logged_out') === '1') return '';
+  } catch {}
   const local = localStorage.getItem('mr_radwan_current_user');
   if (local) return local;
   
@@ -55,7 +77,7 @@ function getUserSnapshot(): string {
     const match = document.cookie.match(/(^|;)\s*mr_radwan_user=([^;]+)/);
     if (match) {
       const val = decodeURIComponent(match[2]);
-      if (val) {
+      if (val && val !== 'null' && val !== 'undefined') {
         localStorage.setItem('mr_radwan_current_user', val);
         return val;
       }
@@ -140,7 +162,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       : `path=/; max-age=${maxAgeSeconds}; SameSite=Lax`;
   };
 
-  const logout = () => {
+  const logout = async () => {
+    explicitlyLoggedOut = true;
+    try {
+      sessionStorage.setItem('mr_radwan_logged_out', '1');
+    } catch {}
     const persistentDeviceKeys = new Set([
       'mr_unique_device_token',
       'mr_radwan_device_fp',
@@ -163,26 +189,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       keysToRemove.forEach((k) => localStorage.removeItem(k));
     } catch {}
-    sessionStorage.removeItem('mr_device_student_binding');
-    sessionStorage.removeItem('mr_registered_student_info');
-    sessionStorage.removeItem('mr_student_id');
-    sessionStorage.removeItem('mr_student_email');
-    sessionStorage.removeItem('mr_student_phone');
-    sessionStorage.removeItem('mr_radwan_master_unlocked');
     try {
-      const clearAttrs = getClientCookieAttrs(0);
-      document.cookie = `mr_radwan_role=; ${clearAttrs}`;
-      document.cookie = `mr_radwan_user=; ${clearAttrs}`;
-      document.cookie = `mr_device_student_binding=; ${clearAttrs}`;
-      document.cookie = `mr_student_id=; ${clearAttrs}`;
-      document.cookie = `mr_student_email=; ${clearAttrs}`;
-      document.cookie = `mr_student_phone=; ${clearAttrs}`;
+      sessionStorage.removeItem('mr_device_student_binding');
+      sessionStorage.removeItem('mr_registered_student_info');
+      sessionStorage.removeItem('mr_student_id');
+      sessionStorage.removeItem('mr_student_email');
+      sessionStorage.removeItem('mr_student_phone');
+      sessionStorage.removeItem('mr_radwan_master_unlocked');
+      sessionStorage.removeItem('mr_radwan_pwa_routed');
     } catch {}
+    clearAllClientCookieVariants([
+      'mr_radwan_role',
+      'mr_radwan_user',
+      'mr_device_student_binding',
+      'mr_student_id',
+      'mr_student_email',
+      'mr_student_phone',
+    ]);
     notifyAuth();
     clearAllClientCache();
-    import('@/app/actions/studentActions')
-      .then((m) => m.logoutServerAction())
-      .catch(() => {});
+    await Promise.allSettled([
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      }),
+      import('@/app/actions/studentActions').then((m) => m.logoutServerAction()),
+    ]);
   };
 
   // Reconcile cached UI state with HttpOnly signed session cookie on mount
@@ -255,6 +289,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (res.user) {
+          explicitlyLoggedOut = false;
+          try {
+            sessionStorage.removeItem('mr_radwan_logged_out');
+          } catch {}
+          clearAllClientCookieVariants(['mr_radwan_role', 'mr_radwan_user']);
           const userToStore: any = { ...res.user };
           if (userToStore.avatarUrl && userToStore.avatarUrl.length > 100000) {
             userToStore.avatarUrl = null;
@@ -329,6 +368,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { claimTeacherPasswordAction } = await import('@/app/actions/studentActions');
       const res = await claimTeacherPasswordAction(email, pass, confirmPass);
       if (res.success && res.user) {
+        explicitlyLoggedOut = false;
+        try {
+          sessionStorage.removeItem('mr_radwan_logged_out');
+        } catch {}
+        clearAllClientCookieVariants(['mr_radwan_role', 'mr_radwan_user']);
         const userToStore: any = { ...res.user };
         localStorage.setItem('mr_radwan_current_user', JSON.stringify(userToStore));
         try {

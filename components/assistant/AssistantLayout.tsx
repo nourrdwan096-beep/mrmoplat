@@ -219,8 +219,8 @@ export function AssistantLayout({ children }: { children: React.ReactNode }) {
     ? 'صلاحية المعلم (معاينة)'
     : permissions?.roleTitle || 'مساعد معتمد';
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     router.push('/');
   };
 

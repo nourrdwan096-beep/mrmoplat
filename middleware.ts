@@ -14,8 +14,14 @@ export async function middleware(req: NextRequest) {
       return NextResponse.next();
     }
 
-    const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-    const session = await verifySessionToken(token);
+    const tokens = req.cookies.getAll(SESSION_COOKIE_NAME).map((c) => c.value).filter(Boolean);
+    let session = null;
+    for (const t of tokens) {
+      const candidate = await verifySessionToken(t);
+      if (candidate && (!session || (candidate.iat || 0) >= (session.iat || 0))) {
+        session = candidate;
+      }
+    }
 
     if (!session) {
       const loginUrl = new URL('/login', req.url);

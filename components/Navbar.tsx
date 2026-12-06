@@ -189,8 +189,13 @@ export default function Navbar({ onOpenLogin, onOpenRegister }: NavbarProps) {
                   </span>
                 </Link>
                 <button
-                  onClick={logout}
-                  className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-500/10 transition-all"
+                  type="button"
+                  onClick={async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    await logout();
+                  }}
+                  className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-500/10 transition-all cursor-pointer"
                   title="تسجيل الخروج"
                 >
                   <LogOut className="w-4 h-4" />

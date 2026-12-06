@@ -123,8 +123,8 @@ export function TeacherLayout({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     router.push('/');
   };
 

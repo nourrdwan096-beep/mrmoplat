@@ -358,13 +358,18 @@ export async function setMasterUnlockCookie(): Promise<void> {
 export async function isMasterUnlockVerified(): Promise<boolean> {
   try {
     const cookieStore = await cookies();
-    const token = cookieStore.get(MASTER_COOKIE_NAME)?.value;
-    const verified = await verifySessionToken(token);
-    return Boolean(
-      verified &&
+    const allTokens = cookieStore.getAll(MASTER_COOKIE_NAME).map((c) => c.value).filter(Boolean);
+    for (const token of allTokens) {
+      const verified = await verifySessionToken(token);
+      if (
+        verified &&
         verified.status === 'unlocked' &&
         (verified.role === 'teacher' || verified.role === 'super_admin')
-    );
+      ) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -390,8 +395,14 @@ export interface VerifiedServerSession extends SessionUserPayload {
 export async function getServerSession(): Promise<VerifiedServerSession | null> {
   try {
     const cookieStore = await cookies();
-    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const payload = await verifySessionToken(token);
+    const rawTokens = cookieStore.getAll(SESSION_COOKIE_NAME).map((c) => c.value).filter(Boolean);
+    let payload: SessionUserPayload | null = null;
+    for (const token of rawTokens) {
+      const candidate = await verifySessionToken(token);
+      if (candidate && (!payload || (candidate.iat || 0) >= (payload.iat || 0))) {
+        payload = candidate;
+      }
+    }
     if (!payload) return null;
 
     const revokedBeforeMs = await getSessionRevokedBeforeMs(payload.id);
