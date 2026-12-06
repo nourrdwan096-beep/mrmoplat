@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Image from 'next/image';
 import { motion, AnimatePresence } from 'motion/react';
+import { secureRandomInt } from '@/lib/cryptoRandom';
 import { 
   Search, Users, UserCheck, UserX, ShieldBan, Shield, ShieldCheck,
   Key, KeyRound, MoreVertical, Check, MessageCircle, Phone, 
@@ -196,7 +197,7 @@ export default function StudentsManagementClient() {
   const [createdStudentSuccess, setCreatedStudentSuccess] = useState<any>(null);
 
   const refreshCaptcha = () => {
-    setCaptchaCode(Math.floor(1000 + Math.random() * 9000).toString());
+    setCaptchaCode(secureRandomInt(1000, 9999).toString());
     setEnteredCaptcha('');
     setMasterKeyError('');
   };
@@ -258,7 +259,7 @@ export default function StudentsManagementClient() {
       if (isTeacherUser && sessionStorage.getItem('mr_radwan_master_unlocked') === 'true') {
         setIsMasterKeyUnlocked(true);
       }
-      setCaptchaCode(Math.floor(1000 + Math.random() * 9000).toString());
+      setCaptchaCode(secureRandomInt(1000, 9999).toString());
       const tabParam = new URLSearchParams(window.location.search).get('tab');
       if (tabParam === 'active' && canViewActiveTab) {
         setActiveTab('active');
@@ -449,7 +450,7 @@ export default function StudentsManagementClient() {
         if (action === 'accept') {
           await updateStudentStatus(id, 'active');
         } else if (action === 'accept_otp') {
-          const otp = otpValue || Math.floor(1000 + Math.random() * 9000).toString();
+          const otp = otpValue || secureRandomInt(1000, 9999).toString();
           await updateStudentStatus(id, 'pending_review', otp);
         } else if (action === 'reject') {
           await updateStudentStatus(id, 'rejected');

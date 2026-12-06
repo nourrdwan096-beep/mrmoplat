@@ -5,6 +5,7 @@ import {
   getServerSession,
   isMasterUnlockVerified,
   requireTeacherSession,
+  revokeUserSessionsServer,
 } from '@/lib/serverAuth';
 import { hashPasswordSecure } from '@/lib/passwordCrypto';
 import {
@@ -496,6 +497,10 @@ export async function updateAssistantServerAction(payload: AssistantPayload & { 
       return { success: false, error: pError.message };
     }
 
+    if (cleanPass && cleanPass !== '••••••••') {
+      await revokeUserSessionsServer(payload.id);
+    }
+
     const normalized = normalizeAssistantPermissions(undefined, {
       ...(payload.permissions || {}),
       roleTitle: payload.assistantRoleTitle?.trim() || payload.permissions?.roleTitle || '',
@@ -547,6 +552,10 @@ export async function toggleAssistantFreezeServerAction(id: string, isFrozen: bo
       .update({ is_frozen: isFrozen, updated_at: new Date().toISOString() })
       .eq('assistant_id', id);
 
+    if (isFrozen) {
+      await revokeUserSessionsServer(id);
+    }
+
     await supabaseAdmin.from('audit_logs').insert([
       {
         actor_id: teacher.id,
@@ -575,6 +584,7 @@ export async function deleteAssistantServerAction(id: string) {
 
     await supabaseAdmin.from('assistant_permissions').delete().eq('assistant_id', id);
     await supabaseAdmin.from('profiles').delete().eq('id', id);
+    await revokeUserSessionsServer(id);
 
     await supabaseAdmin.from('audit_logs').insert([
       {

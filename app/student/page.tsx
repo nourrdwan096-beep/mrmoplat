@@ -10,7 +10,7 @@ import {
   getCachedCoursesSnapshot,
   getCachedEnrolledCourseIdsSnapshot,
 } from '@/lib/academicService';
-import { supabase } from '@/lib/supabaseClient';
+import { fetchStudentDashboardStats } from '@/lib/studentService';
 import CourseCard from '@/components/CourseCard';
 import { MindMapDocument } from '@/components/student/mindMapCatalog';
 import { motion } from 'motion/react';
@@ -221,13 +221,10 @@ export default function StudentDashboardPage() {
         const hasWarmCache = Boolean(getCachedCoursesSnapshot() && getCachedEnrolledCourseIdsSnapshot(userId));
         if (!hasWarmCache) setLoading(true);
 
-        const [enrolledIds, allCourses, progressRes, annsRes] = await Promise.all([
+        const [enrolledIds, allCourses, dashStats, annsRes] = await Promise.all([
           fetchStudentEnrolledCourseIds(userId, currentUser?.email),
           fetchAllCourses(),
-          supabase
-            .from('student_item_progress')
-            .select('id, status, highest_score, is_passed, unit_items(item_type)')
-            .eq('student_id', userId),
+          fetchStudentDashboardStats(userId),
           fetchAcademicAnnouncements().catch(() => []),
         ]);
 
@@ -235,38 +232,7 @@ export default function StudentDashboardPage() {
 
         const myCourses = allCourses.filter((c) => enrolledIds.includes(c.id));
         setCourses(myCourses);
-
-        const progressList = progressRes?.data;
-        if (progressList && progressList.length > 0) {
-          let lectures = 0;
-          let exams = 0;
-          let totalScores = 0;
-          let scoreCount = 0;
-
-          progressList.forEach((p: any) => {
-            const itemType = p.unit_items?.item_type;
-            if (itemType === 'video' && (p.status === 'completed' || p.is_passed)) {
-              lectures++;
-            } else if (
-              (itemType === 'exam' || itemType === 'homework') &&
-              (p.status === 'completed' || p.is_passed || p.highest_score > 0)
-            ) {
-              exams++;
-            }
-
-            if (p.highest_score !== null && p.highest_score !== undefined && Number(p.highest_score) > 0) {
-              totalScores += Number(p.highest_score);
-              scoreCount++;
-            }
-          });
-
-          const avg = scoreCount > 0 ? Math.round(totalScores / scoreCount) : 0;
-          setStats({
-            completedLectures: lectures,
-            completedExams: exams,
-            averageScore: avg,
-          });
-        }
+        setStats(dashStats);
 
         if (Array.isArray(annsRes) && annsRes.length > 0) {
           setAnnouncements(

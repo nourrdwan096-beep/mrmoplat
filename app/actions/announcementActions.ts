@@ -1,7 +1,7 @@
 'use server';
 
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { requireStaffSession } from '@/lib/serverAuth';
+import { getServerSession, requireStaffSession } from '@/lib/serverAuth';
 
 const isValidUUID = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
@@ -13,6 +13,47 @@ async function checkAnnouncementAuth() {
     session.assistantMatrix?.canPublishAnnouncements ??
       session.assistantPermissions?.can_publish_announcements
   );
+}
+
+export async function fetchPublishedAnnouncementsServerAction(): Promise<any[]> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('announcements')
+      .select('id, title, content, image_url, target_stage, target_grade, is_published, created_at')
+      .eq('is_published', true)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error || !data) return [];
+    return data;
+  } catch (err) {
+    console.error('fetchPublishedAnnouncementsServerAction error:', err);
+    return [];
+  }
+}
+
+export async function fetchStaffAnnouncementsServerAction(): Promise<any[]> {
+  try {
+    const session = await getServerSession();
+    const query = supabaseAdmin
+      .from('announcements')
+      .select('id, title, content, image_url, target_stage, target_grade, is_published, created_at')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    if (!session?.isStaff) {
+      const { data, error } = await query.eq('is_published', true);
+      if (error || !data) return [];
+      return data;
+    }
+
+    const { data, error } = await query;
+    if (error || !data) return [];
+    return data;
+  } catch (err) {
+    console.error('fetchStaffAnnouncementsServerAction error:', err);
+    return [];
+  }
 }
 
 export async function deleteAnnouncementServerAction(id: string) {

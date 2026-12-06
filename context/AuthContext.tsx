@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useSyncExternalStore, useState, useEffect } from 'react';
 import { UserProfile } from '@/lib/types';
 import { clearAllClientCache } from '@/lib/clientCache';
+import { secureRandomString } from '@/lib/cryptoRandom';
 
 interface AuthContextType {
   currentUser: UserProfile | null;
@@ -68,7 +69,7 @@ function getDevicesSnapshot(): string {
   if (typeof window === 'undefined') return '{"banned":[],"registered":[],"fp":"DEV-INIT-001","isLocked":false}';
   let fp = localStorage.getItem('mr_radwan_device_fp') || localStorage.getItem('mr_hw_device_fp');
   if (!fp) {
-    fp = 'DEV-' + Math.random().toString(36).substring(2, 10).toUpperCase();
+    fp = 'DEV-' + secureRandomString(8);
     localStorage.setItem('mr_radwan_device_fp', fp);
   }
   const banned = localStorage.getItem('mr_radwan_banned_devices') || '[]';
@@ -140,12 +141,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
-    localStorage.removeItem('mr_radwan_current_user');
-    localStorage.removeItem('mr_device_student_binding');
-    localStorage.removeItem('mr_registered_student_info');
-    localStorage.removeItem('mr_student_id');
-    localStorage.removeItem('mr_student_email');
-    localStorage.removeItem('mr_student_phone');
+    const persistentDeviceKeys = new Set([
+      'mr_unique_device_token',
+      'mr_radwan_device_fp',
+      'mr_hw_device_fp',
+      'mr_radwan_banned_devices',
+      'mr_radwan_registered_devices',
+      'mr_device_banned',
+      'mr_device_registered',
+      'mr_theme_mode',
+      'theme',
+    ]);
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if ((k.startsWith('mr_') || k.startsWith('mradwan_')) && !persistentDeviceKeys.has(k)) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {}
     sessionStorage.removeItem('mr_device_student_binding');
     sessionStorage.removeItem('mr_registered_student_info');
     sessionStorage.removeItem('mr_student_id');

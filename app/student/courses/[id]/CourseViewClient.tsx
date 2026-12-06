@@ -279,6 +279,17 @@ export default function CourseViewClient({ courseId }: { courseId: string }) {
     }
 
     if (item.pdfAttachmentUrl) {
+      if (item.pdfAttachmentUrl.startsWith('/api/documents/access')) {
+        const joiner = item.pdfAttachmentUrl.includes('?') ? '&' : '?';
+        const link = document.createElement('a');
+        link.href = `${item.pdfAttachmentUrl}${joiner}download=1`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return;
+      }
       const resolvedDoc = resolveDocumentUrls(item.pdfAttachmentUrl);
       if (resolvedDoc.downloadUrl) {
         const link = document.createElement('a');

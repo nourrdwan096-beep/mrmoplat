@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useSyncExternalStore } from 'r
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { secureRandomInt } from '@/lib/cryptoRandom';
 import { 
   registerStudentAction, 
   checkDeviceStatusAction, 
@@ -143,7 +144,7 @@ export default function RegisterPage() {
     captchaCode: '',
   });
 
-  const [generatedCaptcha, setGeneratedCaptcha] = useState(() => Math.floor(1000 + Math.random() * 9000).toString());
+  const [generatedCaptcha, setGeneratedCaptcha] = useState(() => secureRandomInt(1000, 9999).toString());
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -336,7 +337,7 @@ export default function RegisterPage() {
   };
 
   const generateNewCaptcha = useCallback(() => {
-    const code = Math.floor(1000 + Math.random() * 9000).toString();
+    const code = secureRandomInt(1000, 9999).toString();
     setGeneratedCaptcha(code);
     setFormData(prev => ({ ...prev, captchaCode: '' }));
   }, []);

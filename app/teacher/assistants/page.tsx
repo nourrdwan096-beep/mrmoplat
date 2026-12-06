@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { secureRandomInt } from '@/lib/cryptoRandom';
 import {
   UserPlus,
   Users,
@@ -437,13 +438,13 @@ export default function TeacherAssistantsPage() {
     const nums = '23456789';
     const symbols = '!@#$%^&*';
     let res = '';
-    res += upper[Math.floor(Math.random() * upper.length)];
-    res += lower[Math.floor(Math.random() * lower.length)];
-    res += nums[Math.floor(Math.random() * nums.length)];
-    res += symbols[Math.floor(Math.random() * symbols.length)];
+    res += upper[secureRandomInt(0, upper.length - 1)];
+    res += lower[secureRandomInt(0, lower.length - 1)];
+    res += nums[secureRandomInt(0, nums.length - 1)];
+    res += symbols[secureRandomInt(0, symbols.length - 1)];
     const all = upper + lower + nums + symbols;
     for (let i = 0; i < 8; i++) {
-      res += all[Math.floor(Math.random() * all.length)];
+      res += all[secureRandomInt(0, all.length - 1)];
     }
     setPassword(res);
     setShowPassword(true);
@@ -458,7 +459,7 @@ export default function TeacherAssistantsPage() {
       .replace(/[^a-zA-Z0-9\s]/g, '')
       .replace(/\s+/g, '.');
 
-    const prefix = cleanName || 'assistant.' + Math.floor(100 + Math.random() * 900);
+    const prefix = cleanName || 'assistant.' + secureRandomInt(100, 999);
     setEmail(`${prefix}@radwan.edu`);
     setEmailError('');
   };

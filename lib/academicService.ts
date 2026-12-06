@@ -1,5 +1,5 @@
-import { supabase } from './supabaseClient';
 import { cachedFetch, getCachedValue, setCachedValue, invalidateCache } from './clientCache';
+import { secureRandomString } from './cryptoRandom';
 import { 
   proxyUpsert, 
   proxyInsert, 
@@ -61,13 +61,8 @@ export async function fetchAnnouncements(forceRefresh = false): Promise<Announce
     'academic:announcements',
     async () => {
       try {
-        const { data, error } = await supabase
-          .from('announcements')
-          .select('*')
-          .eq('is_published', true)
-          .order('created_at', { ascending: false });
-
-        if (error) throw error;
+        const { fetchPublishedAnnouncementsServerAction } = await import('@/app/actions/announcementActions');
+        const data = await fetchPublishedAnnouncementsServerAction();
         if (!data) return [];
 
         return data.map((d: any) => {
@@ -922,12 +917,9 @@ export async function updateItemDuration(itemId: string, durationMinutes: number
   }
 
   try {
-    await supabase
-      .from('unit_items')
-      .update({ duration_minutes: durationMinutes })
-      .eq('id', itemId);
+    await updateItemMetadataServer(itemId, { durationMinutes });
   } catch (err) {
-    console.warn('Supabase updateItemDuration error:', err);
+    console.warn('Server updateItemDuration error:', err);
   }
   invalidateCache('academic:curriculum:');
 }
@@ -1291,20 +1283,15 @@ export async function fetchCodesByCourse(courseId: string): Promise<ActivationCo
     console.warn('API /api/course-codes fetch error:', apiErr);
   }
 
-  // 2. Fallback to direct supabase client if API had no data
+  // 2. Fallback to authorized server action if API had no data
   if (serverCodes.length === 0) {
     try {
-      const { data, error } = await supabase
-        .from('course_activation_codes')
-        .select('*, courses(id, title, price)')
-        .eq('course_id', courseId)
-        .order('created_at', { ascending: false });
-
-      if (!error && data && data.length > 0) {
-        serverCodes = data;
+      const codes = await fetchCodesServer(courseId);
+      if (codes && codes.length > 0) {
+        serverCodes = codes;
       }
     } catch (sbErr) {
-      console.warn('Supabase fetchCodes error:', sbErr);
+      console.warn('Server fetchCodesServer error:', sbErr);
     }
   }
 
@@ -1452,12 +1439,8 @@ export async function generateActivationCodes(
   }
 
   for (let i = 0; i < count; i++) {
-    let part1 = '';
-    let part2 = '';
-    for (let c = 0; c < 4; c++) {
-      part1 += chars.charAt(Math.floor(Math.random() * chars.length));
-      part2 += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
+    const part1 = secureRandomString(4, chars);
+    const part2 = secureRandomString(4, chars);
     // High-prestige distinctive code format: MR-[YYMMDD]-[PART1]-[PART2]
     const codeString = `MR-${dateTag}-${part1}-${part2}`;
 
@@ -2689,56 +2672,16 @@ export async function redeemActivationCodeForStudent(
       };
     }
   } catch (apiErr) {
-    console.warn('API /api/course-codes/redeem error, trying local fallback:', apiErr);
-  }
-
-  // 2. Fallback to local storage if network request failed completely
-  const allCodes = getLocal<ActivationCodeData[]>(STORAGE_KEYS.CODES, []);
-  const localFound = allCodes.find(c => c.code.toUpperCase() === cleanCode);
-
-  if (!localFound) {
-    return { success: false, message: 'كود التفعيل غير صحيح أو غير مسجل بالمنصة' };
-  }
-
-  if (localFound.isUsed) {
-    return { success: false, message: 'عذراً، هذا الكود تم استخدامه وتفعيله مسبقاً' };
-  }
-
-  if (targetCourseId && localFound.courseId && localFound.courseId !== targetCourseId) {
-    return { 
-      success: false, 
-      message: `عذراً، هذا الكود مخصص لكورس (${localFound.courseTitle || 'آخر'}) ولا يمكن استخدامه لتفعيل هذا الكورس المطلوب!` 
+    console.error('API /api/course-codes/redeem error:', apiErr);
+    return {
+      success: false,
+      message: 'تعذر التحقق من كود التفعيل حالياً. يرجى التأكد من اتصال الإنترنت وإعادة المحاولة.',
     };
   }
 
-  const nowIso = new Date().toISOString();
-  const updatedCodes = allCodes.map(c => {
-    if (c.code.toUpperCase() === cleanCode || c.id === localFound.id) {
-      return {
-        ...c,
-        isUsed: true,
-        usedByStudentName: studentName,
-        usedByStudentId: studentId,
-        usedAt: nowIso,
-      };
-    }
-    return c;
-  });
-  setLocal(STORAGE_KEYS.CODES, updatedCodes);
-
-  await enrollStudentInCourse(studentId, localFound.courseId, 'activation_code', localFound.price || 0, {
-    fullName: resolvedName,
-    phone: resolvedPhone,
-    parentPhone: resolvedParentPhone,
-    email: resolvedEmail,
-  });
-
-  return { 
-    success: true, 
-    message: 'تم تفعيل الكورس بنجاح!', 
-    courseId: localFound.courseId,
-    courseTitle: localFound.courseTitle || 'كورس مستر محمد رضوان',
-    isFirstDevice: true
+  return {
+    success: false,
+    message: 'تعذر تفعيل الكود. يرجى المحاولة مرة أخرى.',
   };
 }
 

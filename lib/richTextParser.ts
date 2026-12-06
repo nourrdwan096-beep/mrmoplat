@@ -140,7 +140,8 @@ const ALLOWED_CSS_PROPS = new Set([
 
 function sanitizeCssStyle(rawStyle: string): string {
   const safeParts: string[] = [];
-  const declarations = rawStyle.split(';');
+  const withoutComments = rawStyle.replace(/\/\*[\s\S]*?\*\//g, '');
+  const declarations = withoutComments.split(';');
   for (const decl of declarations) {
     const colonIdx = decl.indexOf(':');
     if (colonIdx <= 0) continue;
@@ -154,12 +155,7 @@ function sanitizeCssStyle(rawStyle: string): string {
   return safeParts.join('; ');
 }
 
-/**
- * Strict allowlist sanitizer: strips any non-allowlisted HTML tag and filters attributes
- * to safe `class` tokens and validated inline CSS properties only.
- */
-export function sanitizeHtml(html: string): string {
-  if (!html) return '';
+function sanitizeHtmlPass(html: string): string {
   const withoutDangerousBlocks = html
     .replace(/<(script|style|iframe|object|embed|svg|math|form|textarea|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '');
@@ -200,6 +196,21 @@ export function sanitizeHtml(html: string): string {
 }
 
 /**
+ * Fixed-point allowlist sanitizer: strips any non-allowlisted HTML tag and filters attributes
+ * across repeated passes to prevent nested tag smuggling.
+ */
+export function sanitizeHtml(html: string): string {
+  if (!html) return '';
+  let current = html;
+  for (let pass = 0; pass < 5; pass++) {
+    const next = sanitizeHtmlPass(current);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/**
  * Transforms all shortcodes, BBCode, markdown, and raw animation tags into styled HTML
  */
 export function parseRichContent(input: string): string {
@@ -234,9 +245,9 @@ export function parseRichContent(input: string): string {
   // Step 6: Font size codes: [size=lg]text[/size] or [حجم=كبير]text[/حجم]
   text = text.replace(/\[(?:size|حجم)=([^\]]+)\]([\s\S]*?)\[\/(?:size|حجم)\]/gi, (_match, sizeVal, inner) => {
     const cleanSize = sizeVal.trim().toLowerCase();
-    const resolvedSize =
-      FONT_SIZE_MAP[cleanSize] ||
-      (/^(\d{1,2}(?:\.\d+)?)(px|em|rem|%)$/.test(cleanSize) ? cleanSize : '16px');
+    const pxMatch = cleanSize.match(/^(\d{1,2})px$/);
+    const clampedPx = pxMatch ? `${Math.min(Math.max(Number(pxMatch[1]), 10), 48)}px` : null;
+    const resolvedSize = FONT_SIZE_MAP[cleanSize] || clampedPx || '16px';
     return `<span style="font-size: ${resolvedSize}; line-height: 1.4;">${inner}</span>`;
   });
 

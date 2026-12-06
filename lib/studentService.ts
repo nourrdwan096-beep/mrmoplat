@@ -1,5 +1,5 @@
-import { supabase } from '@/lib/supabaseClient';
 import { cachedFetch, getCachedValue, invalidateCache } from '@/lib/clientCache';
+import { secureRandomDigits } from '@/lib/cryptoRandom';
 import { 
   fetchStudentsAction, 
   updateStudentStatusAction, 
@@ -16,6 +16,7 @@ import {
   deletePasswordResetRequestsAction,
   purgePasswordResetRequestsByCategoryAction,
   getStudentRegisteredDevicesAction,
+  fetchStudentDashboardStatsAction,
   PasswordResetRequestItem,
   PasswordResetPurgeCategory,
 } from '@/app/actions/studentActions';
@@ -124,10 +125,14 @@ export async function checkDeviceStatus(
 }
 
 export async function generateStudentOTP(studentId: string): Promise<string | null> {
-  // Generate a random 4-digit OTP
-  const otp = Math.floor(1000 + Math.random() * 9000).toString();
+  // Generate a cryptographically secure 4-digit OTP
+  const otp = secureRandomDigits(4).replace(/^0/, '1');
   const success = await updateStudentStatus(studentId, 'pending_review', otp);
   return success ? otp : null;
+}
+
+export async function fetchStudentDashboardStats(studentId: string) {
+  return await fetchStudentDashboardStatsAction(studentId);
 }
 
 export async function registerStudent(studentData: any) {

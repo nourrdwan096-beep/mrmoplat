@@ -4,6 +4,7 @@ import { getServerSession, verifySameOriginRequest, type VerifiedServerSession }
 import { canAccessCourse } from '@/lib/assistantPermissions';
 import { parseSupportAttachments, serializeSupportAttachments } from '@/lib/supportAttachments';
 import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
+import { checkAndConsumeRateLimit, isValidUuid, sanitizePlainText } from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -38,8 +39,8 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const ticketId = searchParams.get('ticketId') || searchParams.get('ticket_id');
 
-    if (!ticketId) {
-      return NextResponse.json({ success: false, error: 'معرف التذكرة مطلوب' }, { status: 400 });
+    if (!ticketId || !isValidUuid(ticketId)) {
+      return NextResponse.json({ success: false, error: 'معرف التذكرة غير صالح' }, { status: 400 });
     }
 
     const { data: ticket } = await supabaseAdmin
@@ -131,6 +132,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'support_msg_post',
+      identifier: session.id,
+      maxAttempts: 45,
+      windowMs: 10 * 60 * 1000,
+      req,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'تم إرسال رسائل كثيرة في وقت قصير. يرجى الانتظار قليلاً.' },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json();
     const {
       ticketId,
@@ -145,11 +160,12 @@ export async function POST(req: NextRequest) {
     const serializedAttachment = serializeSupportAttachments(
       attachments || attachmentUrl || attachment_url
     );
-    const cleanMsg = (message || '').trim() || (serializedAttachment ? '📎 صورة مرفقة' : '');
+    const cleanMsg =
+      sanitizePlainText(message, 4000) || (serializedAttachment ? '📎 صورة مرفقة' : '');
 
-    if (!targetTicketId || !cleanMsg) {
+    if (!targetTicketId || !isValidUuid(targetTicketId) || !cleanMsg) {
       return NextResponse.json(
-        { success: false, error: 'معرف التذكرة والرسالة أو الصورة المرفقة مطلوبان' },
+        { success: false, error: 'معرف التذكرة الصالح والرسالة أو الصورة المرفقة مطلوبان' },
         { status: 400 }
       );
     }

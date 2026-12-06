@@ -1,5 +1,5 @@
-import { supabase } from './supabaseClient';
 import { saveVaultItem } from './indexedDbStorage';
+import { secureRandomHex } from './cryptoRandom';
 
 export interface UploadResult {
   url: string;
@@ -350,73 +350,38 @@ export async function uploadDocumentToSupabase(
   folder: string = 'course_materials',
   onProgress?: (percent: number) => void
 ): Promise<UploadResult> {
-  const sanitizedName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-  const fileExt = sanitizedName.split('.').pop() || 'pdf';
-  const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-  const filePath = `${folder}/${uniqueId}.${fileExt}`;
+  const uniqueId = `${Date.now()}_${secureRandomHex(6)}`;
 
   if (onProgress) onProgress(20);
 
   try {
-    // Attempt Supabase Storage upload
-    const bucketName = 'course_materials';
-    
-    // Check or upload directly
-    const { data, error } = await supabase.storage
-      .from(bucketName)
-      .upload(filePath, file, {
-        cacheControl: '3600',
-        upsert: true,
-      });
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('folder', folder);
 
-    if (onProgress) onProgress(70);
+    const res = await fetch('/api/storage/upload', {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    });
 
-    if (error) {
-      console.warn('Supabase storage bucket upload error, trying attachments bucket:', error.message);
-      // Try fallback bucket 'attachments'
-      const { data: attachData, error: attachError } = await supabase.storage
-        .from('attachments')
-        .upload(filePath, file, {
-          cacheControl: '3600',
-          upsert: true,
-        });
+    if (onProgress) onProgress(75);
 
-      if (!attachError && attachData) {
-        const { data: publicUrlData } = supabase.storage
-          .from('attachments')
-          .getPublicUrl(filePath);
-
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.success && json?.url) {
         if (onProgress) onProgress(100);
-
         return {
-          url: publicUrlData.publicUrl,
-          fileName: file.name,
-          fileSize: file.size,
+          url: json.url,
+          fileName: json.fileName || file.name,
+          fileSize: json.fileSize || file.size,
           isPlatformHosted: true,
-          storageProvider: 'supabase'
+          storageProvider: 'supabase',
         };
       }
-      
-      throw new Error(attachError?.message || error.message);
-    }
-
-    if (data) {
-      const { data: publicUrlData } = supabase.storage
-        .from(bucketName)
-        .getPublicUrl(filePath);
-
-      if (onProgress) onProgress(100);
-
-      return {
-        url: publicUrlData.publicUrl,
-        fileName: file.name,
-        fileSize: file.size,
-        isPlatformHosted: true,
-        storageProvider: 'supabase'
-      };
     }
   } catch (err: any) {
-    console.warn('Supabase storage unavailable, saving to IndexedDB Vault:', err?.message || err);
+    console.warn('Server upload unavailable, saving to IndexedDB Vault:', err?.message || err);
   }
 
   // Safe fallback: Store Blob in IndexedDB (prevents localStorage quota overflow)

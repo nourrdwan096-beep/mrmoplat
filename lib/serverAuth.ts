@@ -24,6 +24,55 @@ import {
 const TEACHER_ID = 'a0000000-0000-4000-8000-000000000001';
 const TEACHER_EMAIL = 'mr-mohamedrdwan-eng-langue-99@gmail.mnsa.nour.com';
 
+const revocationCache = new Map<string, { revokedAtMs: number; cachedAt: number }>();
+
+export async function revokeUserSessionsServer(userId: string): Promise<void> {
+  const cleanId = (userId || '').trim();
+  if (!cleanId) return;
+  const nowMs = Date.now();
+  revocationCache.set(cleanId, { revokedAtMs: nowMs, cachedAt: nowMs });
+  try {
+    await supabaseAdmin.from('audit_logs').insert({
+      actor_id: cleanId === TEACHER_ID ? null : cleanId,
+      actor_name: 'حماية الجلسات',
+      actor_role: null,
+      action_type: 'SESSION_REVOKED',
+      target_entity: 'session_revocation',
+      target_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cleanId)
+        ? cleanId
+        : null,
+      details: { revokedAtMs: nowMs },
+    });
+  } catch {
+    // Non-fatal fallback: in-memory map stays active immediately
+  }
+}
+
+async function getSessionRevokedBeforeMs(userId: string): Promise<number> {
+  const cleanId = (userId || '').trim();
+  if (!cleanId) return 0;
+  const cached = revocationCache.get(cleanId);
+  const nowMs = Date.now();
+  if (cached && nowMs - cached.cachedAt < 10_000) {
+    return cached.revokedAtMs;
+  }
+  try {
+    const { data } = await supabaseAdmin
+      .from('audit_logs')
+      .select('details')
+      .eq('target_entity', 'session_revocation')
+      .eq('target_id', cleanId)
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    const revokedAtMs = Number(data?.[0]?.details?.revokedAtMs || 0);
+    revocationCache.set(cleanId, { revokedAtMs, cachedAt: nowMs });
+    return revokedAtMs;
+  } catch {
+    return cached?.revokedAtMs || 0;
+  }
+}
+
 function timingSafeCompare(a: string, b: string): boolean {
   const enc = new TextEncoder();
   const bytesA = enc.encode(a);
@@ -127,6 +176,7 @@ export async function claimTeacherPasswordServer(
     if (error || !updated) {
       return { success: false, message: 'تم تعيين كلمة المرور بالفعل أو تعذر حفظها.' };
     }
+    await revokeUserSessionsServer(TEACHER_ID);
     return { success: true };
   } catch {
     return { success: false, message: 'تعذر حفظ كلمة المرور في قاعدة البيانات.' };
@@ -233,7 +283,17 @@ export function verifySameOriginRequest(req: NextRequest): boolean {
     }
   }
 
-  return true;
+  // If both Origin and Referer are absent on cookie-authenticated mutations,
+  // only allow same-origin / same-site fetch metadata or explicit X-Requested-With header.
+  if (fetchSite === 'same-origin' || fetchSite === 'same-site') {
+    return true;
+  }
+  const xrw = (req.headers.get('x-requested-with') || '').trim();
+  if (xrw === 'XMLHttpRequest') {
+    return true;
+  }
+  const hasSessionCookie = Boolean(req.cookies.get(SESSION_COOKIE_NAME)?.value);
+  return !hasSessionCookie;
 }
 
 export function getTeacherProfilePayload() {
@@ -262,13 +322,15 @@ export async function setServerSessionCookie(user: {
   status: string;
 }): Promise<void> {
   const maxAgeSeconds = 60 * 60 * 24 * 7; // 7 days
+  const nowMs = Date.now();
   const payload: SessionUserPayload = {
     id: user.id,
     role: user.role,
     email: user.email,
     fullName: user.fullName,
     status: user.status,
-    exp: Date.now() + maxAgeSeconds * 1000,
+    iat: nowMs,
+    exp: nowMs + maxAgeSeconds * 1000,
   };
 
   const token = await signSessionPayload(payload);
@@ -331,6 +393,11 @@ export async function getServerSession(): Promise<VerifiedServerSession | null> 
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
     const payload = await verifySessionToken(token);
     if (!payload) return null;
+
+    const revokedBeforeMs = await getSessionRevokedBeforeMs(payload.id);
+    if (revokedBeforeMs > 0 && (!payload.iat || payload.iat < revokedBeforeMs)) {
+      return null;
+    }
 
     if (payload.role === 'teacher' || payload.role === 'super_admin') {
       return {

@@ -4,6 +4,8 @@ import { supabaseAdmin } from '@/lib/supabaseServer';
 import { revalidatePath } from 'next/cache';
 import { getServerSession, requireStaffSession, requireStudentOrStaffSession, requireTeacherSession } from '@/lib/serverAuth';
 import { serializeSupportAttachments } from '@/lib/supportAttachments';
+import { checkAndConsumeRateLimit, sanitizePlainText } from '@/lib/securityGuard';
+import { secureRandomInt } from '@/lib/cryptoRandom';
 
 function isUuid(str: string): boolean {
   if (!str) return false;
@@ -157,12 +159,23 @@ export async function createTicket(data: {
   if (!session) {
     throw new Error('غير مصرح بإنشاء تذكرة دعم');
   }
+  const rl = await checkAndConsumeRateLimit({
+    scope: 'support_ticket_action',
+    identifier: session.id,
+    maxAttempts: 15,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rl.allowed) {
+    throw new Error('تم تجاوز الحد المؤقت لإنشاء التذاكر. يرجى الانتظار قليلاً.');
+  }
+
   const ticketId = crypto.randomUUID();
-  const ticketNumber = Math.floor(1000 + Math.random() * 9000);
+  const ticketNumber = secureRandomInt(1000, 9999);
   const studentUuid = toValidUuid(session.isStaff ? data.student_id : session.id);
   const courseUuid = data.course_id && isUuid(data.course_id) ? data.course_id : null;
   const serializedAttachment = serializeSupportAttachments(data.attachments || data.attachment_url);
-  const cleanDescription = (data.description || '').trim() || (serializedAttachment ? '📎 صورة مرفقة' : '');
+  const cleanSubject = sanitizePlainText(data.subject, 220) || 'استفسار عام';
+  const cleanDescription = sanitizePlainText(data.description, 4000) || (serializedAttachment ? '📎 صورة مرفقة' : '');
 
   try {
     const { data: newTicket, error } = await supabaseAdmin
@@ -173,7 +186,7 @@ export async function createTicket(data: {
         student_id: studentUuid,
         course_id: courseUuid,
         ticket_type: data.ticket_type,
-        subject: data.subject,
+        subject: cleanSubject,
         description: cleanDescription,
         status: 'open',
         priority: data.priority || 'normal',

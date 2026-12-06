@@ -640,9 +640,15 @@ export default function WatchLessonPage() {
                     <p className="text-xs text-slate-500 font-bold max-w-md mx-auto leading-relaxed">
                       {currentItem?.description || 'هذا العنصر متاح ضمن خطة المنهج.'}
                     </p>
-                    {currentItem?.pdfAttachmentUrl && resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl && (
+                    {currentItem?.pdfAttachmentUrl &&
+                      (currentItem.pdfAttachmentUrl.startsWith('/api/documents/access') ||
+                        resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl) && (
                       <a
-                        href={resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl}
+                        href={
+                          currentItem.pdfAttachmentUrl.startsWith('/api/documents/access')
+                            ? `${currentItem.pdfAttachmentUrl}${currentItem.pdfAttachmentUrl.includes('?') ? '&' : '?'}download=1`
+                            : resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl
+                        }
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-2xl shadow-md transition-all"
@@ -729,9 +735,15 @@ export default function WatchLessonPage() {
                     <span>فهرس الكورس</span>
                   </Link>
 
-                  {currentItem?.pdfAttachmentUrl && resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl && (
+                  {currentItem?.pdfAttachmentUrl &&
+                    (currentItem.pdfAttachmentUrl.startsWith('/api/documents/access') ||
+                      resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl) && (
                     <a
-                      href={resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl}
+                      href={
+                        currentItem.pdfAttachmentUrl.startsWith('/api/documents/access')
+                          ? `${currentItem.pdfAttachmentUrl}${currentItem.pdfAttachmentUrl.includes('?') ? '&' : '?'}download=1`
+                          : resolveDocumentUrls(currentItem.pdfAttachmentUrl).downloadUrl
+                      }
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs transition-colors"

@@ -1,6 +1,5 @@
 'use server';
 
-import { supabase } from '@/lib/supabaseClient';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { revalidatePath } from 'next/cache';
 import {
@@ -10,6 +9,26 @@ import {
   canAssistantAccessAnyCoursePerm,
 } from '@/lib/serverAuth';
 import { canAccessCourse, getItemTypePermissionKey } from '@/lib/assistantPermissions';
+import { secureRandomString } from '@/lib/cryptoRandom';
+import { signDocumentAccessToken } from '@/lib/sessionCrypto';
+import { isValidUuid, pickAllowedFields } from '@/lib/securityGuard';
+
+async function maskProtectedDocumentUrl(
+  rawUrl: string | null | undefined,
+  itemId: string,
+  courseId: string,
+  userId?: string | null
+): Promise<string> {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith('idb://')) return rawUrl;
+  if (!userId || !isValidUuid(itemId) || !isValidUuid(courseId)) return '';
+  try {
+    const token = await signDocumentAccessToken({ itemId, courseId, userId });
+    return `/api/documents/access?token=${encodeURIComponent(token)}`;
+  } catch {
+    return '';
+  }
+}
 
 export async function getTeacherCourses() {
   const session = await requireStaffSession();
@@ -34,6 +53,9 @@ export async function getTeacherCourses() {
 }
 
 export async function getCourseDetails(courseId: string) {
+  if (!isValidUuid(courseId)) {
+    throw new Error('معرف الكورس غير صالح');
+  }
   const session = await getServerSession();
   const { data: course, error } = await supabaseAdmin
     .from('courses')
@@ -83,17 +105,29 @@ export async function getCourseDetails(courseId: string) {
   );
 
   // Sort items inside units and strip protected media links & video URLs cleanly
-  const formattedUnits = units?.map(u => ({
-    ...u,
-    items: (u.items || [])
-      .map((it: any) => ({
-        ...it,
-        obfuscated_video_id: canExposeRawVideoSource ? (it.obfuscated_video_id || '') : '',
-        direct_video_url: canExposeRawVideoSource ? (it.direct_video_url || '') : '',
-        pdf_attachment_url: canViewMedia ? (it.pdf_attachment_url || '') : '',
-      }))
-      .sort((a: any, b: any) => a.order_index - b.order_index)
-  })) || [];
+  const formattedUnits = await Promise.all(
+    (units || []).map(async (u) => ({
+      ...u,
+      items: (
+        await Promise.all(
+          (u.items || []).map(async (it: any) => {
+            let pdfUrl = '';
+            if (canViewMedia && it.pdf_attachment_url) {
+              pdfUrl = session?.isStaff
+                ? it.pdf_attachment_url
+                : await maskProtectedDocumentUrl(it.pdf_attachment_url, it.id, it.course_id, session?.id);
+            }
+            return {
+              ...it,
+              obfuscated_video_id: canExposeRawVideoSource ? (it.obfuscated_video_id || '') : '',
+              direct_video_url: canExposeRawVideoSource ? (it.direct_video_url || '') : '',
+              pdf_attachment_url: pdfUrl,
+            };
+          })
+        )
+      ).sort((a: any, b: any) => a.order_index - b.order_index),
+    }))
+  );
 
   return { course, units: formattedUnits };
 }
@@ -101,9 +135,24 @@ export async function getCourseDetails(courseId: string) {
 export async function createCourse(courseData: any) {
   const session = await requireStaffSession();
   if (!session || !session.isTeacher) throw new Error('غير مصرح بإنشاء الكورسات — صلاحية حصرية للمعلم');
+  const safeCourse = pickAllowedFields(courseData, [
+    'id',
+    'title',
+    'description',
+    'thumbnail_url',
+    'stage',
+    'grade',
+    'education_type',
+    'price',
+    'is_free',
+    'is_published',
+    'publish_date',
+    'expiry_date',
+    'teacher_id',
+  ]);
   const { data, error } = await supabaseAdmin
     .from('courses')
-    .insert([courseData])
+    .insert([safeCourse])
     .select()
     .single();
 
@@ -115,12 +164,24 @@ export async function createCourse(courseData: any) {
 export async function createCourseUnit(unitData: any) {
   const session = await requireStaffSession();
   if (!session) throw new Error('غير مصرح بإنشاء الوحدات');
-  if (!session.isTeacher && !canAssistantAccessCoursePerm(session, unitData?.course_id, 'canManageUnits')) {
+  if (!isValidUuid(unitData?.course_id)) {
+    throw new Error('معرف الكورس غير صالح');
+  }
+  if (!session.isTeacher && !canAssistantAccessCoursePerm(session, unitData.course_id, 'canManageUnits')) {
     throw new Error('غير مصرح للمساعد بإضافة وحدات لهذا الكورس');
   }
+  const safeUnit = pickAllowedFields(unitData, [
+    'id',
+    'course_id',
+    'unit_number',
+    'title',
+    'description',
+    'order_index',
+    'is_published',
+  ]);
   const { data, error } = await supabaseAdmin
     .from('course_units')
-    .insert([unitData])
+    .insert([safeUnit])
     .select()
     .single();
 
@@ -132,15 +193,38 @@ export async function createCourseUnit(unitData: any) {
 export async function createUnitItem(itemData: any) {
   const session = await requireStaffSession();
   if (!session) throw new Error('غير مصرح بإنشاء الدروس');
+  if (!isValidUuid(itemData?.course_id) || !isValidUuid(itemData?.unit_id)) {
+    throw new Error('معرف الكورس أو الوحدة غير صالح');
+  }
   if (!session.isTeacher) {
     const permKey = getItemTypePermissionKey(itemData?.item_type);
-    if (!permKey || !canAssistantAccessCoursePerm(session, itemData?.course_id, permKey)) {
+    if (!permKey || !canAssistantAccessCoursePerm(session, itemData.course_id, permKey)) {
       throw new Error('غير مصرح للمساعد بإضافة هذا النوع من المحتوى');
     }
   }
+  const safeItem = pickAllowedFields(itemData, [
+    'id',
+    'unit_id',
+    'course_id',
+    'item_type',
+    'title',
+    'description',
+    'order_index',
+    'is_prerequisite_required',
+    'passing_score_percentage',
+    'video_source_type',
+    'obfuscated_video_id',
+    'direct_video_url',
+    'pdf_attachment_url',
+    'duration_minutes',
+    'total_marks',
+    'max_exam_attempts',
+    'start_date',
+    'end_date',
+  ]);
   const { data, error } = await supabaseAdmin
     .from('unit_items')
-    .insert([itemData])
+    .insert([safeItem])
     .select()
     .single();
 
@@ -191,11 +275,12 @@ export async function generateActivationCodes(
 ) {
   const session = await requireStaffSession();
   if (!session) throw new Error('غير مصرح بإصدار أكواد التفعيل');
+  if (!isValidUuid(courseId)) throw new Error('معرف الكورس غير صالح');
   if (!session.isTeacher && !canAssistantAccessCoursePerm(session, courseId, 'canGenerateCodes')) {
     throw new Error('غير مصرح للمساعد بإصدار أكواد تفعيل لهذا الكورس');
   }
+  const safeCount = Math.min(500, Math.max(1, Math.floor(Number(count) || 1)));
   const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const client = supabaseAdmin || supabase;
 
   // Format date tag: birth date if provided, otherwise current issue date
   let dateTag = '';
@@ -223,13 +308,9 @@ export async function generateActivationCodes(
     dateTag = `${y}${m}${d}`;
   }
 
-  const codesToInsert = Array.from({ length: count }).map(() => {
-    let part1 = '';
-    let part2 = '';
-    for (let c = 0; c < 4; c++) {
-      part1 += chars.charAt(Math.floor(Math.random() * chars.length));
-      part2 += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
+  const codesToInsert = Array.from({ length: safeCount }).map(() => {
+    const part1 = secureRandomString(4, chars);
+    const part2 = secureRandomString(4, chars);
     const code = `MR-${dateTag}-${part1}-${part2}`;
 
     let fullBatchDisplay = batchName?.trim() || 'دفعة ' + new Date().toLocaleDateString('ar-EG');
@@ -247,11 +328,11 @@ export async function generateActivationCodes(
       course_id: courseId,
       code,
       batch_name: fullBatchDisplay,
-      created_by: createdBy && createdBy !== 'teacher' && createdBy !== 'assistant' ? createdBy : null
+      created_by: createdBy && isValidUuid(createdBy) ? createdBy : (isValidUuid(session.id) ? session.id : null)
     };
   });
 
-  const { data, error } = await client
+  const { data, error } = await supabaseAdmin
     .from('course_activation_codes')
     .insert(codesToInsert)
     .select();
@@ -264,11 +345,11 @@ export async function generateActivationCodes(
 export async function getCourseCodes(courseId: string) {
   const session = await requireStaffSession();
   if (!session) throw new Error('غير مصرح بعرض أكواد التفعيل');
+  if (!isValidUuid(courseId)) throw new Error('معرف الكورس غير صالح');
   if (!session.isTeacher && !canAssistantAccessAnyCoursePerm(session, courseId, ['canGenerateCodes', 'canViewCourseStudents'])) {
     throw new Error('غير مصرح للمساعد بعرض أكواد هذا الكورس');
   }
-  const client = supabaseAdmin || supabase;
-  const { data, error } = await client
+  const { data, error } = await supabaseAdmin
     .from('course_activation_codes')
     .select('*, used_by:profiles(full_name)')
     .eq('course_id', courseId)

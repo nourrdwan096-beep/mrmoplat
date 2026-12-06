@@ -21,7 +21,15 @@ import {
   isMasterUnlockVerified,
   getTeacherProfilePayload,
   isTeacherEmail,
+  revokeUserSessionsServer,
 } from '@/lib/serverAuth';
+import {
+  checkAndConsumeRateLimit,
+  getClientIpAddress,
+  isValidUuid,
+  recordSecurityAlert,
+  resetRateLimitBucket,
+} from '@/lib/securityGuard';
 import { normalizeAssistantPermissions } from '@/lib/assistantPermissions';
 import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
@@ -32,10 +40,31 @@ export async function verifyMasterKeyAction(secretKey: string) {
   if (!session) {
     return { success: false, message: 'غير مصرح. يرجى تسجيل الدخول كمعلم أو مساعد.' };
   }
+  const ip = await getClientIpAddress();
+  const rl = await checkAndConsumeRateLimit({
+    scope: 'master_key',
+    identifier: `${session.id}:${ip}`,
+    maxAttempts: 8,
+    windowMs: 15 * 60 * 1000,
+    blockDurationMs: 15 * 60 * 1000,
+    persistToAudit: true,
+    alertOnBlock: true,
+    alertTitle: 'محاولات متكررة فاشلة لإدخال كلمة السر الرئيسية',
+    actorId: session.id,
+    actorName: session.fullName,
+    actorRole: session.role,
+  });
+  if (!rl.allowed) {
+    return {
+      success: false,
+      message: `تم إيقاف التحقق مؤقتاً بعد عدة محاولات خاطئة. يرجى المحاولة بعد ${rl.retryAfterSeconds} ثانية.`,
+    };
+  }
   const isValid = await verifyMasterKeyServer(secretKey);
   if (!isValid) {
     return { success: false, message: 'كلمة السر الرئيسية غير صحيحة! يرجى إدخال المفتاح السري المعتمد.' };
   }
+  resetRateLimitBucket('master_key', `${session.id}:${ip}`);
   if (session.isTeacher) {
     await setMasterUnlockCookie();
   }
@@ -363,11 +392,33 @@ export async function revealStudentPasswordsAction(masterKey: string) {
       return { success: false, message: 'غير مصرح. كشف البريد الإلكتروني متاح للمعلم فقط.' };
     }
 
+    const ip = await getClientIpAddress();
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'master_key',
+      identifier: `${session.id}:${ip}`,
+      maxAttempts: 8,
+      windowMs: 15 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+      persistToAudit: true,
+      alertOnBlock: true,
+      alertTitle: 'محاولات متكررة فاشلة لكشف بيانات التواصل',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+    });
+    if (!rl.allowed) {
+      return {
+        success: false,
+        message: `تم حظر المحاولات مؤقتاً للأمان. أعد المحاولة بعد ${rl.retryAfterSeconds} ثانية.`,
+      };
+    }
+
     const isKeyValid = await verifyMasterKeyServer(masterKey);
     if (!isKeyValid) {
       return { success: false, message: 'المفتاح السري غير صحيح.' };
     }
 
+    resetRateLimitBucket('master_key', `${session.id}:${ip}`);
     await setMasterUnlockCookie();
 
     const { data, error } = await supabaseAdmin
@@ -439,6 +490,10 @@ export async function updateStudentStatusAction(
     if (error) {
       console.error(`Error updating student ${studentId} to ${status}:`, error);
       return false;
+    }
+
+    if (status === 'banned' || status === 'rejected') {
+      await revokeUserSessionsServer(studentId);
     }
 
     // Collect all fingerprints & hardwareCoreIds across student_devices and course_device_bindings
@@ -1671,9 +1726,44 @@ export async function loginAction(
       return { success: false, message: 'الرجاء إدخال البريد الإلكتروني أو رقم الهاتف وكلمة المرور' };
     }
 
+    const ip = await getClientIpAddress();
+    const identKey = cleanPhone || cleanEmail || rawIdentifier.toLowerCase();
+    const [ipRate, identRate] = await Promise.all([
+      checkAndConsumeRateLimit({
+        scope: 'login_ip',
+        identifier: ip,
+        maxAttempts: 30,
+        windowMs: 10 * 60 * 1000,
+        blockDurationMs: 10 * 60 * 1000,
+        persistToAudit: false,
+        alertOnBlock: true,
+        alertTitle: 'محاولات تسجيل دخول كثيفة ومريبة من عنوان شبكة واحد',
+      }),
+      checkAndConsumeRateLimit({
+        scope: 'login_ident',
+        identifier: identKey,
+        maxAttempts: 12,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: true,
+        alertOnBlock: true,
+        alertTitle: `محاولات تخمين متكررة لكلمة مرور الحساب (${identKey})`,
+      }),
+    ]);
+
+    if (!ipRate.allowed || !identRate.allowed) {
+      const waitSec = Math.max(ipRate.retryAfterSeconds, identRate.retryAfterSeconds, 60);
+      return {
+        success: false,
+        message: `تم تأمين الحساب مؤقتاً بعد عدة محاولات دخول غير صحيحة. يرجى الانتظار ${waitSec} ثانية والمحاولة مجدداً.`,
+      };
+    }
+
     // 0. Server-Authoritative Super Admin (Teacher) Verification
     if (isTeacherEmail(cleanEmail)) {
       if (await verifyTeacherCredentialsServer(cleanEmail, cleanPass)) {
+        resetRateLimitBucket('login_ip', ip);
+        resetRateLimitBucket('login_ident', identKey);
         const teacherProfile = getTeacherProfilePayload();
         await setServerSessionCookie({
           id: teacherProfile.id,
@@ -1776,33 +1866,21 @@ export async function loginAction(
       }
     } else {
       const userPassVault = (user.encrypted_password_vault || '').trim();
-      const noSpacePass = cleanPass.replace(/\s+/g, '');
-      const noSpaceVault = userPassVault.replace(/\s+/g, '');
-      const noSpaceHash = userPassHash.replace(/\s+/g, '');
-
       const passVariants = [
         cleanPass,
         pass,
         (pass || '').trim(),
-        cleanPass.toLowerCase(),
-        (pass || '').toLowerCase(),
         normalizedPass,
-        normalizeEasternArabicDigits(pass || ''),
         normalizeEasternArabicDigits((pass || '').trim()),
-        noSpacePass,
-      ];
+      ].filter(Boolean);
 
-      isPasswordValid =
-        passVariants.some(p => p && (
+      isPasswordValid = passVariants.some(
+        (p) =>
           p === userPassHash ||
           p === userPassVault ||
           p === user.password_hash ||
-          p === user.encrypted_password_vault ||
-          p.toLowerCase() === userPassHash.toLowerCase() ||
-          p.toLowerCase() === userPassVault.toLowerCase() ||
-          (noSpaceVault && p.replace(/\s+/g, '') === noSpaceVault) ||
-          (noSpaceHash && p.replace(/\s+/g, '') === noSpaceHash)
-        ));
+          p === user.encrypted_password_vault
+      );
 
       // Immediately upgrade student's legacy plaintext password to irreversible PBKDF2 hash & wipe vault
       if (isPasswordValid && user.role === 'student') {
@@ -1870,6 +1948,8 @@ export async function loginAction(
         permissions,
       };
 
+      resetRateLimitBucket('login_ip', ip);
+      resetRateLimitBucket('login_ident', identKey);
       await setServerSessionCookie({
         id: assistantUser.id,
         role: 'assistant',
@@ -1973,6 +2053,9 @@ export async function loginAction(
         };
       }
       
+      resetRateLimitBucket('login_ip', ip);
+      resetRateLimitBucket('login_ident', identKey);
+
       // Success — mint HttpOnly signed session cookie
       await setServerSessionCookie({
         id: user.id,
@@ -2010,6 +2093,38 @@ export async function loginAction(
 
 export async function verifyOtpAction(studentId: string, otp: string) {
   try {
+    if (!isValidUuid(studentId)) {
+      return { success: false, message: 'معرف الطالب غير صالح.' };
+    }
+
+    const ip = await getClientIpAddress();
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'otp_verify',
+      identifier: `${studentId}:${ip}`,
+      maxAttempts: 5,
+      windowMs: 15 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+      persistToAudit: true,
+      alertOnBlock: true,
+      alertTitle: 'محاولة تخمين كود التفعيل (OTP) لحساب طالب',
+      actorId: studentId,
+    });
+
+    if (!rl.allowed) {
+      // Expire the active OTP upon brute-force lockout so a 4-digit code can never be guessed repeatedly
+      try {
+        await supabaseAdmin
+          .from('profiles')
+          .update({ whatsapp_otp: null })
+          .eq('id', studentId)
+          .eq('otp_verified', false);
+      } catch {}
+      return {
+        success: false,
+        message: 'تم إيقاف محاولات التحقق مؤقتاً لتجاوز الحد الأقصى للمحاولات الخاطئة. يرجى التواصل مع الإدارة لإصدار كود تفعيل جديد.',
+      };
+    }
+
     const { data: user, error } = await supabaseAdmin
       .from('profiles')
       .select('*')
@@ -2022,11 +2137,13 @@ export async function verifyOtpAction(studentId: string, otp: string) {
       return { success: false, message: 'هذا الحساب موقوف أو مرفوض من قبل الإدارة.' };
     }
 
-    if (user.whatsapp_otp && user.whatsapp_otp === normalizeEasternArabicDigits(otp).trim()) {
-      // Mark as verified and clear OTP secret
+    const cleanOtp = normalizeEasternArabicDigits(otp || '').trim();
+    if (user.whatsapp_otp && cleanOtp && user.whatsapp_otp === cleanOtp) {
+      resetRateLimitBucket('otp_verify', `${studentId}:${ip}`);
+      // Mark as verified and clear OTP secret so it cannot be reused
       await supabaseAdmin
         .from('profiles')
-        .update({ otp_verified: true, status: 'active' })
+        .update({ otp_verified: true, whatsapp_otp: null, status: 'active' })
         .eq('id', studentId);
 
       await setServerSessionCookie({
@@ -2064,6 +2181,24 @@ export async function verifyOtpAction(studentId: string, otp: string) {
 
 export async function registerStudentAction(studentData: any) {
   try {
+    const ip = await getClientIpAddress();
+    const regRate = await checkAndConsumeRateLimit({
+      scope: 'register_ip',
+      identifier: ip,
+      maxAttempts: 8,
+      windowMs: 30 * 60 * 1000,
+      blockDurationMs: 30 * 60 * 1000,
+      persistToAudit: false,
+      alertOnBlock: true,
+      alertTitle: 'نشاط تسجيل حسابات متكرر من عنوان شبكة واحد',
+    });
+    if (!regRate.allowed) {
+      return {
+        success: false,
+        error: `تم إيقاف التسجيل مؤقتاً بعد عدة طلبات متتالية. يرجى المحاولة بعد ${regRate.retryAfterSeconds} ثانية.`,
+      };
+    }
+
     const cleanEmail = normalizeEasternArabicDigits(studentData.email || '').trim().toLowerCase();
     const cleanPhone = cleanEgyptianPhone(studentData.phone || '');
     const cleanParentPhone = cleanEgyptianPhone(studentData.parentPhone || '');
@@ -2729,6 +2864,10 @@ export async function saveStudentItemProgressAction(payload: {
       updatedAt
     } = payload;
 
+    if (!isValidUuid(studentId) || !isValidUuid(courseId) || !isValidUuid(itemId)) {
+      return { success: false, error: 'معرفات الطالب أو الكورس أو الدرس غير صالحة.' };
+    }
+
     if (!studentId || !courseId || !itemId) {
       return { success: false, error: 'بيانات غير مكتملة' };
     }
@@ -3053,6 +3192,24 @@ export async function requestOrCheckPasswordResetAction(params: {
       return { success: false, message: 'يرجى إدخال البريد الإلكتروني أو رقم الهاتف المسجل بحسابك.' };
     }
 
+    const ip = await getClientIpAddress();
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'pwd_reset_req',
+      identifier: `${ip}:${rawId.toLowerCase().slice(0, 48)}`,
+      maxAttempts: 12,
+      windowMs: 15 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+      persistToAudit: true,
+      alertOnBlock: true,
+      alertTitle: 'محاولات متكررة على بوابة استعادة كلمة المرور',
+    });
+    if (!rl.allowed) {
+      return {
+        success: false,
+        message: `تم تأمين الطلبات مؤقتاً بعد عدة محاولات. يرجى الانتظار ${rl.retryAfterSeconds} ثانية.`,
+      };
+    }
+
     const cleanFp = (params.deviceFingerprint || '').trim();
     const allFps = filterValidFingerprints([
       cleanFp,
@@ -3283,6 +3440,25 @@ export async function completeStudentPasswordResetAction(params: {
     const cleanPass = (params.newPassword || '').trim();
     const cleanConfirm = (params.confirmPassword || '').trim();
     const cleanFp = (params.deviceFingerprint || '').trim();
+
+    const ip = await getClientIpAddress();
+    const resetRl = await checkAndConsumeRateLimit({
+      scope: 'pwd_reset_complete',
+      identifier: `${ip}:${rawId.toLowerCase().slice(0, 48)}`,
+      maxAttempts: 8,
+      windowMs: 15 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+      persistToAudit: true,
+      alertOnBlock: true,
+      alertTitle: 'محاولات متكررة لإتمام استعادة كلمة المرور',
+    });
+    if (!resetRl.allowed) {
+      return {
+        success: false,
+        message: `تم إيقاف المحاولات مؤقتاً للأمان. يرجى الانتظار ${resetRl.retryAfterSeconds} ثانية.`,
+      };
+    }
+
     const allFps = filterValidFingerprints([
       cleanFp,
       params.hardwareCoreId,
@@ -3368,6 +3544,9 @@ export async function completeStudentPasswordResetAction(params: {
     if (updateErr) {
       return { success: false, message: 'تعذر حفظ كلمة المرور الجديدة: ' + updateErr.message };
     }
+
+    // Revoke any pre-existing sessions minted before this password reset
+    await revokeUserSessionsServer(student.id);
 
     // Atomically consume the approved row and delete any other stale/duplicate reset rows for this student
     const extraResetIds: string[] = [];
@@ -4049,3 +4228,100 @@ export async function purgePasswordResetRequestsByCategoryAction(
     return { success: false, deletedCount: 0, message: err?.message || 'حدث خطأ أثناء تنظيف قاعدة البيانات.' };
   }
 }
+
+export async function fetchStudentDashboardStatsAction(studentId: string): Promise<{
+  completedLectures: number;
+  completedExams: number;
+  averageScore: number;
+}> {
+  try {
+    if (!isValidUuid(studentId)) {
+      return { completedLectures: 0, completedExams: 0, averageScore: 0 };
+    }
+    const session = await requireStudentOrStaffSession(studentId);
+    if (!session) {
+      return { completedLectures: 0, completedExams: 0, averageScore: 0 };
+    }
+
+    const { data: progressList } = await supabaseAdmin
+      .from('student_item_progress')
+      .select('id, status, highest_score, is_passed, unit_items(item_type)')
+      .eq('student_id', studentId);
+
+    let lectures = 0;
+    let exams = 0;
+    let totalScores = 0;
+    let scoreCount = 0;
+
+    (progressList || []).forEach((p: any) => {
+      const itemType = p.unit_items?.item_type;
+      if (itemType === 'video' && (p.status === 'completed' || p.is_passed)) {
+        lectures++;
+      } else if (
+        (itemType === 'exam' || itemType === 'homework') &&
+        (p.status === 'completed' || p.is_passed || Number(p.highest_score) > 0)
+      ) {
+        exams++;
+      }
+
+      if (p.highest_score !== null && p.highest_score !== undefined && Number(p.highest_score) > 0) {
+        totalScores += Number(p.highest_score);
+        scoreCount++;
+      }
+    });
+
+    return {
+      completedLectures: lectures,
+      completedExams: exams,
+      averageScore: scoreCount > 0 ? Math.round(totalScores / scoreCount) : 0,
+    };
+  } catch {
+    return { completedLectures: 0, completedExams: 0, averageScore: 0 };
+  }
+}
+
+export async function fetchStudentNotificationFeedFallbackAction(): Promise<{
+  courses: Record<string, string>;
+  items: any[];
+}> {
+  try {
+    const session = await getServerSession();
+    if (!session || session.role !== 'student') {
+      return { courses: {}, items: [] };
+    }
+
+    const [{ data: enrolls }, { data: courses }] = await Promise.all([
+      supabaseAdmin
+        .from('course_enrollments')
+        .select('course_id')
+        .eq('student_id', session.id)
+        .eq('is_active', true),
+      supabaseAdmin
+        .from('courses')
+        .select('id, title')
+        .eq('is_published', true),
+    ]);
+
+    const enrolledCourseIds = (enrolls || []).map((e: any) => e.course_id).filter(Boolean);
+    const courseMap: Record<string, string> = {};
+    (courses || []).forEach((c: any) => {
+      if (c.id && c.title) courseMap[c.id] = c.title;
+    });
+
+    if (enrolledCourseIds.length === 0) {
+      return { courses: courseMap, items: [] };
+    }
+
+    const { data: items } = await supabaseAdmin
+      .from('unit_items')
+      .select('id, course_id, unit_id, title, item_type, description, created_at')
+      .in('course_id', enrolledCourseIds)
+      .order('created_at', { ascending: false })
+      .limit(30);
+
+    return { courses: courseMap, items: items || [] };
+  } catch {
+    return { courses: {}, items: [] };
+  }
+}
+

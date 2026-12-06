@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { requireStudentOrStaffSession, verifySameOriginRequest } from '@/lib/serverAuth';
 import { bindCoursePrimaryDeviceServer } from '@/app/actions/studentActions';
+import { checkAndConsumeRateLimit, isValidUuid } from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -17,7 +18,12 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, enrolledCourseIds: [], error: 'Unauthorized' }, { status: 401 });
     }
 
-    const targetStudentId = session.isStaff && studentId?.trim() ? studentId.trim() : session.id;
+    const targetStudentId =
+      session.isStaff && studentId?.trim() && isValidUuid(studentId) ? studentId.trim() : session.id;
+
+    if (!isValidUuid(targetStudentId)) {
+      return NextResponse.json({ success: false, enrolledCourseIds: [], error: 'Invalid studentId' }, { status: 400 });
+    }
 
     const { data, error } = await supabaseAdmin
       .from('course_enrollments')
@@ -47,8 +53,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { studentId, courseId, paymentMethod = 'free', amountPaid = 0, deviceContext } = body;
 
-    if (!courseId) {
-      return NextResponse.json({ success: false, message: 'Missing courseId' }, { status: 400 });
+    if (!courseId || !isValidUuid(courseId)) {
+      return NextResponse.json({ success: false, message: 'Invalid courseId' }, { status: 400 });
     }
 
     const session = await requireStudentOrStaffSession(studentId);
@@ -56,7 +62,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
     }
 
-    const cleanStudentId = session.isStaff && studentId?.trim() ? studentId.trim() : session.id;
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'student_enroll_post',
+      identifier: session.id,
+      maxAttempts: 40,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json({ success: false, message: 'تم تجاوز حد الطلبات المؤقت' }, { status: 429 });
+    }
+
+    const cleanStudentId =
+      session.isStaff && studentId?.trim() && isValidUuid(studentId) ? studentId.trim() : session.id;
     const cleanCourseId = courseId.trim();
 
     if (!session.isStaff) {

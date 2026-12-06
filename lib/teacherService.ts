@@ -1,5 +1,5 @@
-import { supabase } from './supabaseClient';
 import { proxyInsert, proxyDelete } from '@/app/actions/dbProxy';
+import { secureRandomString } from './cryptoRandom';
 import { cachedFetch, getCachedValue, invalidateCache } from './clientCache';
 import type {
   CourseGranularPermissions,
@@ -290,12 +290,10 @@ export async function fetchAnnouncements(forceRefresh = false): Promise<Announce
       const deletedIds = getLocal<string[]>(LOCAL_DELETED_ANNOUNCEMENTS_KEY, []);
 
       try {
-        const { data, error } = await supabase
-          .from('announcements')
-          .select('*')
-          .order('created_at', { ascending: false });
+        const { fetchStaffAnnouncementsServerAction } = await import('@/app/actions/announcementActions');
+        const data = await fetchStaffAnnouncementsServerAction();
 
-        if (!error && data && data.length > 0) {
+        if (data && data.length > 0) {
           const mapped = data
             .filter((d) => !deletedIds.includes(d.id))
             .map((d) => {
@@ -596,29 +594,14 @@ export async function fetchTeacherNotes(forceRefresh = false): Promise<TeacherNo
       const deletedIds = getLocal<string[]>(LOCAL_DELETED_NOTES_KEY, []);
 
       try {
-        const { data, error } = await supabase
-          .from('teacher_schedules_and_notes')
-          .select('*')
-          .order('created_at', { ascending: false });
+        const { fetchTeacherNotesAction } = await import('@/app/actions/notesActions');
+        const serverNotes = await fetchTeacherNotesAction();
 
-        if (!error && data && data.length > 0) {
-          return data
-            .filter((d) => !deletedIds.includes(d.id))
-            .map((d) => ({
-            id: d.id,
-            title: d.title,
-            content: d.content,
-            itemType: d.item_type || 'note',
-            scheduledDatetime: d.scheduled_datetime,
-            priority: d.priority || 'normal',
-            isCompleted: !!d.is_completed,
-            targetStage: d.target_stage || null,
-            targetGrade: d.target_grade || null,
-            createdAt: d.created_at,
-          }));
+        if (serverNotes && serverNotes.length > 0) {
+          return serverNotes.filter((d) => !deletedIds.includes(d.id));
         }
       } catch (err) {
-        console.warn('Supabase fetchTeacherNotes fallback to local:', err);
+        console.warn('Server fetchTeacherNotes fallback:', err);
       }
 
       return getLocal<TeacherNoteData[]>(LOCAL_NOTES_KEY, [])
@@ -686,18 +669,16 @@ export async function updateTeacherNote(
   }
 ): Promise<void> {
   try {
-    await supabase
-      .from('teacher_schedules_and_notes')
-      .update({
-        title: payload.title,
-        content: payload.content,
-        item_type: payload.itemType,
-        scheduled_datetime: payload.scheduledDatetime,
-        priority: payload.priority,
-      })
-      .eq('id', id);
+    const { updateTeacherNoteAction } = await import('@/app/actions/notesActions');
+    await updateTeacherNoteAction(id, {
+      title: payload.title,
+      content: payload.content,
+      itemType: payload.itemType,
+      scheduledDatetime: payload.scheduledDatetime,
+      priority: payload.priority,
+    });
   } catch (err) {
-    console.warn('Supabase updateTeacherNote error:', err);
+    console.warn('Server updateTeacherNote error:', err);
   }
 
   const current = getLocal<TeacherNoteData[]>(LOCAL_NOTES_KEY, []);
@@ -723,12 +704,10 @@ export async function updateTeacherNote(
 
 export async function toggleTeacherNoteComplete(id: string, isCompleted: boolean): Promise<void> {
   try {
-    await supabase
-      .from('teacher_schedules_and_notes')
-      .update({ is_completed: isCompleted })
-      .eq('id', id);
+    const { toggleTeacherNoteCompleteAction } = await import('@/app/actions/notesActions');
+    await toggleTeacherNoteCompleteAction(id, isCompleted);
   } catch (err) {
-    console.warn('Supabase toggleTeacherNoteComplete error:', err);
+    console.warn('Server toggleTeacherNoteComplete error:', err);
   }
 
   const current = getLocal<TeacherNoteData[]>(LOCAL_NOTES_KEY, []);
@@ -790,12 +769,8 @@ export async function generateCourseCodes(payload: {
     const d = String(now.getDate()).padStart(2, '0');
     const dateTag = `${y}${m}${d}`;
 
-    let part1 = '';
-    let part2 = '';
-    for (let c = 0; c < 4; c++) {
-      part1 += chars.charAt(Math.floor(Math.random() * chars.length));
-      part2 += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
+    const part1 = secureRandomString(4, chars);
+    const part2 = secureRandomString(4, chars);
     const code = `MR-${dateTag}-${part1}-${part2}`;
     const item: ActivationCodeData = {
       id: crypto.randomUUID(),
@@ -889,28 +864,6 @@ export async function fetchCourseCodes(courseId?: string, forceRefresh = false):
         console.warn('API /api/course-codes fetchCourseCodes error:', apiErr);
       }
 
-      try {
-        let query = supabase.from('course_activation_codes').select('*').order('created_at', { ascending: false });
-        if (courseId) {
-          query = query.eq('course_id', courseId);
-        }
-        const { data, error } = await query;
-        if (!error && data && data.length > 0) {
-          return data.map((d) => ({
-            id: d.id,
-            courseId: d.course_id,
-            code: d.code,
-            batchName: d.batch_name,
-            isUsed: d.is_used,
-            usedByStudentName: d.used_by_student_name,
-            usedAt: d.used_at,
-            createdAt: d.created_at,
-          }));
-        }
-      } catch (err) {
-        console.warn('Supabase fetchCourseCodes error:', err);
-      }
-
       return localFiltered;
     },
     { ttlMs: 20_000, forceRefresh }
@@ -966,27 +919,13 @@ export async function fetchAuditLogs(forceRefresh = false): Promise<AuditLogData
     TEACHER_AUDIT_LOGS_KEY,
     async () => {
       try {
-        const { data, error } = await supabase
-          .from('audit_logs')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(50);
-
-        if (!error && data && data.length > 0) {
-          return data.map((d) => ({
-            id: d.id,
-            actorId: d.actor_id,
-            actorName: d.actor_name,
-            actorRole: d.actor_role,
-            actionType: d.action_type,
-            targetEntity: d.target_entity,
-            targetId: d.target_id,
-            details: d.details,
-            createdAt: d.created_at,
-          }));
+        const { fetchAuditLogsServerAction } = await import('@/app/actions/notesActions');
+        const logs = await fetchAuditLogsServerAction(50);
+        if (logs && logs.length > 0) {
+          return logs;
         }
       } catch (err) {
-        console.warn('Supabase fetchAuditLogs fallback:', err);
+        console.warn('Server fetchAuditLogs fallback:', err);
       }
 
       return getLocal<AuditLogData[]>(LOCAL_AUDIT_LOGS_KEY, []);

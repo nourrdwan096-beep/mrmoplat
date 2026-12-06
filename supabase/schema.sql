@@ -370,9 +370,13 @@ CREATE INDEX IF NOT EXISTS idx_progress_student_item ON public.student_item_prog
 CREATE INDEX IF NOT EXISTS idx_tickets_student ON public.support_tickets(student_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON public.support_tickets(status);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON public.audit_logs(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_entity_created ON public.audit_logs(target_entity, created_at DESC);
 
 -- =========================================================================
 -- 23. ROW LEVEL SECURITY (RLS) POLICIES
+-- All private tables below have RLS enabled with ZERO anon/authenticated
+-- client policies (default-deny). All sensitive reads/writes are executed
+-- exclusively by verified Next.js Server Actions / API Routes via service_role.
 -- =========================================================================
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.banned_devices ENABLE ROW LEVEL SECURITY;

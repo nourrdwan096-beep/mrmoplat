@@ -58,20 +58,43 @@ export default function InteractiveDocumentViewer({
   const [copied, setCopied] = useState(false);
   const [isMarkingComplete, setIsMarkingComplete] = useState(false);
   const [idbResolvedUrl, setIdbResolvedUrl] = useState<string | null>(null);
+  const [proxiedRawUrl, setProxiedRawUrl] = useState<string | null>(null);
+  const [proxiedLoading, setProxiedLoading] = useState<boolean>(false);
   const [viewerMode, setViewerMode] = useState<'primary' | 'alt'>('primary');
   const [readerSurface, setReaderSurface] = useState<'dark' | 'light'>('light');
   const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [frameKey, setFrameKey] = useState<number>(0);
   const [frameLoaded, setFrameLoaded] = useState<boolean>(false);
 
+  const isSignedProxyUrl = Boolean(url && url.startsWith('/api/documents/access'));
+
   useEffect(() => {
     let isMounted = true;
     if (url && url.startsWith('idb://')) {
+      setProxiedRawUrl(null);
+      setProxiedLoading(false);
       resolveVirtualUrl(url).then((res) => {
         if (isMounted) setIdbResolvedUrl(res);
       });
+    } else if (url && url.startsWith('/api/documents/access')) {
+      setIdbResolvedUrl(null);
+      setProxiedLoading(true);
+      const joiner = url.includes('?') ? '&' : '?';
+      fetch(`${url}${joiner}format=json`, { credentials: 'include', cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (isMounted) {
+            setProxiedRawUrl(data?.success && data?.rawUrl ? data.rawUrl : null);
+            setProxiedLoading(false);
+          }
+        })
+        .catch(() => {
+          if (isMounted) setProxiedLoading(false);
+        });
     } else {
       setIdbResolvedUrl(null);
+      setProxiedRawUrl(null);
+      setProxiedLoading(false);
     }
     return () => {
       isMounted = false;
@@ -97,9 +120,16 @@ export default function InteractiveDocumentViewer({
     };
   }, [isFullscreen]);
 
-  const activeRawUrl = url?.startsWith('idb://') ? idbResolvedUrl || '' : url;
+  const activeRawUrl = url?.startsWith('idb://')
+    ? idbResolvedUrl || ''
+    : isSignedProxyUrl
+    ? proxiedRawUrl || ''
+    : url;
 
-  const resolved = useMemo(() => resolveDocumentUrls(activeRawUrl || url), [activeRawUrl, url]);
+  const resolved = useMemo(
+    () => resolveDocumentUrls(activeRawUrl || (isSignedProxyUrl ? '' : url)),
+    [activeRawUrl, isSignedProxyUrl, url]
+  );
 
   const isConcept = itemType === 'concept_sheet';
   const hasValidUrl = Boolean(resolved.safeUrl);
@@ -244,8 +274,15 @@ export default function InteractiveDocumentViewer({
         </div>
       )}
 
-      {/* CASE 1: IN-PLATFORM FUTURISTIC READER (Google Drive, Dropbox, OneDrive, Direct PDF/Image/Office, Platform/Supabase) */}
-      {hasValidUrl && canEmbed ? (
+      {/* CASE 0: RESOLVING SIGNED PROXY ACCESS */}
+      {isSignedProxyUrl && proxiedLoading ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-10 shadow-md text-center space-y-3">
+          <div className="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+            جاري تجهيز قارئ الملفات المؤمّن والتحقق من صلاحية الوصول...
+          </p>
+        </div>
+      ) : hasValidUrl && canEmbed ? (
         <div
           className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-xl overflow-hidden flex flex-col ${
             isFullscreen ? 'flex-1 h-full border-slate-800' : 'p-3 sm:p-5 space-y-3.5'
@@ -473,14 +510,16 @@ export default function InteractiveDocumentViewer({
                     إن ظهر تنبيه صلاحية من Drive تأكد من اختيار «تنزيل على الجهاز» أو «فتح بنافذة مستقلة».
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={handleCopyLink}
-                  className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-emerald-600 transition-colors"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'تم نسخ الرابط' : 'نسخ الرابط'}</span>
-                </button>
+                {!isSignedProxyUrl && (
+                  <button
+                    type="button"
+                    onClick={handleCopyLink}
+                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-emerald-600 transition-colors"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copied ? 'تم نسخ الرابط' : 'نسخ الرابط'}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -558,7 +597,7 @@ export default function InteractiveDocumentViewer({
             </div>
           )}
 
-          {hasValidUrl && (
+          {hasValidUrl && !isSignedProxyUrl && (
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 max-w-lg mx-auto">
               <div className="flex items-center gap-2 p-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl">
                 <input

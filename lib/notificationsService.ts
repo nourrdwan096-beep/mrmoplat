@@ -1,4 +1,3 @@
-import { supabase } from './supabaseClient';
 import { UserProfile } from '@/lib/types';
 import { fetchAssistants } from './teacherService';
 
@@ -702,53 +701,17 @@ export async function fetchUserNotifications(user: UserProfile): Promise<AppNoti
     const role = user.role;
 
     if (role === 'student') {
-      let enrolledCourseIds: string[] = [];
-      try {
-        const { data: enrolls } = await supabase
-          .from('course_enrollments')
-          .select('course_id')
-          .eq('student_id', user.id)
-          .eq('is_active', true);
+      const { fetchStudentNotificationFeedFallbackAction } = await import('@/app/actions/studentActions');
+      const fallback = await fetchStudentNotificationFeedFallbackAction();
+      const courseMap = fallback.courses || {};
+      const items = fallback.items || [];
 
-        if (enrolls && enrolls.length > 0) {
-          enrolledCourseIds = enrolls.map((e: any) => e.course_id);
-        }
-      } catch (err) {
-        console.warn('Failed to load enrollments:', err);
-      }
-
-      const courseMap: Record<string, string> = {};
-      try {
-        const { data: courses } = await supabase
-          .from('courses')
-          .select('id, title, created_at, is_published')
-          .eq('is_published', true)
-          .order('created_at', { ascending: false });
-
-        if (courses && courses.length > 0) {
-          courses.forEach((c: any) => {
-            courseMap[c.id] = c.title;
-          });
-        }
-      } catch (err) {
-        console.warn('Failed to load courses:', err);
-      }
-
-      if (enrolledCourseIds.length > 0) {
-        try {
-          const { data: items } = await supabase
-            .from('unit_items')
-            .select('id, course_id, unit_id, title, item_type, description, created_at')
-            .in('course_id', enrolledCourseIds)
-            .order('created_at', { ascending: false })
-            .limit(30);
-
-          if (items && items.length > 0) {
-            items.forEach((item: any) => {
-              const courseTitle = courseMap[item.course_id] || 'المقرر الدراسي';
-              if (item.item_type === 'exam' || item.item_type === 'homework') {
-                const notifId = `notif_item_exam_${item.id}`;
-                const isExam = item.item_type === 'exam';
+      if (items.length > 0) {
+        items.forEach((item: any) => {
+          const courseTitle = courseMap[item.course_id] || 'المقرر الدراسي';
+          if (item.item_type === 'exam' || item.item_type === 'homework') {
+            const notifId = `notif_item_exam_${item.id}`;
+            const isExam = item.item_type === 'exam';
                 notifs.push({
                   id: notifId,
                   type: 'new_exam',
@@ -796,11 +759,7 @@ export async function fetchUserNotifications(user: UserProfile): Promise<AppNoti
                   badgeLabel: 'مذكرة وملخص',
                 });
               }
-            });
-          }
-        } catch (err) {
-          console.warn('Failed to load course items:', err);
-        }
+        });
       }
     }
 

@@ -10,7 +10,14 @@ import {
 } from '@/lib/serverAuth';
 import { getItemTypePermissionKey } from '@/lib/assistantPermissions';
 import { signHonorCertificate, verifyHonorCertificateCode } from '@/lib/certificateCrypto';
+import { signDocumentAccessToken } from '@/lib/sessionCrypto';
 import { deobfuscateVideoIdentifier, extractCleanVideoId } from '@/lib/videoService';
+import {
+  checkAndConsumeRateLimit,
+  isValidUuid,
+  pickAllowedFields,
+  recordSecurityAlert,
+} from '@/lib/securityGuard';
 
 const STAFF_PROXY_TABLES = new Set([
   'announcements',
@@ -18,6 +25,100 @@ const STAFF_PROXY_TABLES = new Set([
   'course_activation_codes',
   'audit_logs',
 ]);
+
+const ALLOWED_PROXY_COLUMNS: Record<string, readonly string[]> = {
+  announcements: [
+    'id',
+    'title',
+    'content',
+    'image_url',
+    'target_stage',
+    'target_grade',
+    'is_published',
+    'created_by',
+    'created_at',
+  ],
+  teacher_schedules_and_notes: [
+    'id',
+    'teacher_id',
+    'title',
+    'content',
+    'item_type',
+    'scheduled_datetime',
+    'priority',
+    'is_completed',
+    'created_at',
+  ],
+  course_activation_codes: [
+    'id',
+    'course_id',
+    'code',
+    'batch_name',
+    'is_used',
+    'used_by_student_id',
+    'used_at',
+    'created_by',
+    'created_at',
+  ],
+  student_item_progress: [
+    'id',
+    'student_id',
+    'course_id',
+    'item_id',
+    'status',
+    'attempts_count',
+    'highest_score',
+    'last_score',
+    'is_passed',
+    'student_answers',
+    'completed_at',
+    'updated_at',
+  ],
+};
+
+function sanitizeProxyPayload(table: string, payload: any): any {
+  const allowed = ALLOWED_PROXY_COLUMNS[table];
+  if (!allowed) return {};
+  if (Array.isArray(payload)) {
+    return payload.map((row) => pickAllowedFields(row, allowed));
+  }
+  return pickAllowedFields(payload, allowed);
+}
+
+function validateMatchObject(match: Record<string, any> | undefined): Record<string, any> | undefined {
+  if (!match || typeof match !== 'object') return match;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(match)) {
+    if (!/^[a-z0-9_]+$/i.test(k)) continue;
+    if ((k === 'id' || k.endsWith('_id')) && typeof v === 'string' && !isValidUuid(v)) {
+      throw new Error(`قيمة المعرف غير صالحة للحقل ${k}`);
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+async function maskProtectedDocUrl(
+  rawUrl: string | null | undefined,
+  itemId: string,
+  courseId: string,
+  session: Awaited<ReturnType<typeof getServerSession>>
+): Promise<string> {
+  if (!rawUrl) return '';
+  if (session?.isStaff) return rawUrl;
+  if (rawUrl.startsWith('idb://')) return rawUrl;
+  if (!session?.id || !isValidUuid(itemId) || !isValidUuid(courseId)) return '';
+  try {
+    const token = await signDocumentAccessToken({
+      itemId,
+      courseId,
+      userId: session.id,
+    });
+    return `/api/documents/access?token=${encodeURIComponent(token)}`;
+  } catch {
+    return '';
+  }
+}
 
 async function resolveCourseIdForUnit(unitId: string): Promise<string | null> {
   if (!unitId) return null;
@@ -246,15 +347,15 @@ async function hasCourseContentAccess(
   return Boolean(course && (course.is_free === true || Number(course.price) === 0));
 }
 
-// Generic CRUD proxies for Supabase via Admin Client (strictly role-guarded)
+// Generic CRUD proxies for Supabase via Admin Client (strictly role-guarded & allowlisted)
 export async function proxyUpsert(table: string, payload: any) {
   const session = await assertProxyAccess(table, payload, 'write');
-  let normalizedPayload = payload;
+  let normalizedPayload = sanitizeProxyPayload(table, payload);
   if (table === 'student_item_progress' && !session.isStaff) {
-    if (Array.isArray(payload)) {
-      normalizedPayload = payload.map((p: any) => ({ ...p, student_id: session.id }));
-    } else if (payload && typeof payload === 'object') {
-      normalizedPayload = { ...payload, student_id: session.id };
+    if (Array.isArray(normalizedPayload)) {
+      normalizedPayload = normalizedPayload.map((p: any) => ({ ...p, student_id: session.id }));
+    } else if (normalizedPayload && typeof normalizedPayload === 'object') {
+      normalizedPayload = { ...normalizedPayload, student_id: session.id };
     }
   }
   const { data, error } = await supabaseAdmin.from(table).upsert(normalizedPayload).select();
@@ -267,12 +368,12 @@ export async function proxyUpsert(table: string, payload: any) {
 
 export async function proxyInsert(table: string, payload: any) {
   const session = await assertProxyAccess(table, payload, 'write');
-  let normalizedPayload = payload;
+  let normalizedPayload = sanitizeProxyPayload(table, payload);
   if (table === 'student_item_progress' && !session.isStaff) {
-    if (Array.isArray(payload)) {
-      normalizedPayload = payload.map((p: any) => ({ ...p, student_id: session.id }));
-    } else if (payload && typeof payload === 'object') {
-      normalizedPayload = { ...payload, student_id: session.id };
+    if (Array.isArray(normalizedPayload)) {
+      normalizedPayload = normalizedPayload.map((p: any) => ({ ...p, student_id: session.id }));
+    } else if (normalizedPayload && typeof normalizedPayload === 'object') {
+      normalizedPayload = { ...normalizedPayload, student_id: session.id };
     }
   }
   const { data, error } = await supabaseAdmin.from(table).insert(normalizedPayload).select();
@@ -284,14 +385,15 @@ export async function proxyInsert(table: string, payload: any) {
 }
 
 export async function proxyUpdate(table: string, match: Record<string, any>, payload: any) {
-  const session = await assertProxyAccess(table, match, 'write');
+  const cleanMatch = validateMatchObject(match) || {};
+  const session = await assertProxyAccess(table, cleanMatch, 'write');
   if (table === 'course_activation_codes' && !session.isTeacher) {
-    let targetCourseId = match?.course_id || match?.courseId;
-    if (!targetCourseId && match?.id) {
+    let targetCourseId = cleanMatch?.course_id || cleanMatch?.courseId;
+    if (!targetCourseId && cleanMatch?.id) {
       const { data: codeRow } = await supabaseAdmin
         .from('course_activation_codes')
         .select('course_id')
-        .eq('id', match.id)
+        .eq('id', cleanMatch.id)
         .maybeSingle();
       targetCourseId = codeRow?.course_id;
     }
@@ -301,9 +403,10 @@ export async function proxyUpdate(table: string, match: Record<string, any>, pay
   }
   const safeMatch =
     table === 'student_item_progress' && !session.isStaff
-      ? { ...match, student_id: session.id }
-      : match;
-  const { data, error } = await supabaseAdmin.from(table).update(payload).match(safeMatch).select();
+      ? { ...cleanMatch, student_id: session.id }
+      : cleanMatch;
+  const sanitizedUpdate = sanitizeProxyPayload(table, payload);
+  const { data, error } = await supabaseAdmin.from(table).update(sanitizedUpdate).match(safeMatch).select();
   if (error) {
     console.error(`proxyUpdate [${table}] error:`, error);
     throw new Error(error.message);
@@ -312,14 +415,15 @@ export async function proxyUpdate(table: string, match: Record<string, any>, pay
 }
 
 export async function proxyDelete(table: string, match: Record<string, any>) {
-  const session = await assertProxyAccess(table, match, 'delete');
+  const cleanMatch = validateMatchObject(match) || {};
+  const session = await assertProxyAccess(table, cleanMatch, 'delete');
   if (table === 'course_activation_codes' && !session.isTeacher) {
-    let targetCourseId = match?.course_id || match?.courseId;
-    if (!targetCourseId && match?.id) {
+    let targetCourseId = cleanMatch?.course_id || cleanMatch?.courseId;
+    if (!targetCourseId && cleanMatch?.id) {
       const { data: codeRow } = await supabaseAdmin
         .from('course_activation_codes')
         .select('course_id')
-        .eq('id', match.id)
+        .eq('id', cleanMatch.id)
         .maybeSingle();
       targetCourseId = codeRow?.course_id;
     }
@@ -329,8 +433,8 @@ export async function proxyDelete(table: string, match: Record<string, any>) {
   }
   const safeMatch =
     table === 'student_item_progress' && !session.isStaff
-      ? { ...match, student_id: session.id }
-      : match;
+      ? { ...cleanMatch, student_id: session.id }
+      : cleanMatch;
   const { data, error } = await supabaseAdmin.from(table).delete().match(safeMatch);
   if (error) {
     console.error(`proxyDelete [${table}] error:`, error);
@@ -340,11 +444,12 @@ export async function proxyDelete(table: string, match: Record<string, any>) {
 }
 
 export async function proxySelect(table: string, match?: Record<string, any>, orderBy?: { column: string; ascending?: boolean }) {
-  const session = await assertProxyAccess(table, match, 'select');
+  const cleanMatch = validateMatchObject(match);
+  const session = await assertProxyAccess(table, cleanMatch, 'select');
   const safeMatch =
     table === 'student_item_progress' && !session.isStaff
-      ? { ...(match || {}), student_id: session.id }
-      : match;
+      ? { ...(cleanMatch || {}), student_id: session.id }
+      : cleanMatch;
   let query = supabaseAdmin.from(table).select('*');
   if (table === 'audit_logs') {
     query = query.neq('target_entity', 'web_push_vapid_config');
@@ -361,7 +466,7 @@ export async function proxySelect(table: string, match?: Record<string, any>, or
   if (safeMatch) {
     query = query.match(safeMatch);
   }
-  if (orderBy) {
+  if (orderBy && /^[a-z0-9_]+$/i.test(orderBy.column || '')) {
     query = query.order(orderBy.column, { ascending: orderBy.ascending ?? true });
   }
   const { data, error } = await query;
@@ -433,10 +538,17 @@ function parseCourseFromRow(row: any): any {
 
 export async function fetchCoursesServer(): Promise<any[]> {
   try {
-    const { data, error } = await supabaseAdmin
+    const session = await getServerSession();
+    let query = supabaseAdmin
       .from('courses')
       .select('*')
       .order('created_at', { ascending: false });
+
+    if (!session?.isStaff) {
+      query = query.neq('is_published', false);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       console.error('fetchCoursesServer error:', error);
@@ -455,8 +567,9 @@ export async function fetchCoursesServer(): Promise<any[]> {
 }
 
 export async function fetchCourseByIdServer(courseId: string): Promise<any | null> {
-  if (!courseId) return null;
+  if (!isValidUuid(courseId)) return null;
   try {
+    const session = await getServerSession();
     const { data, error } = await supabaseAdmin
       .from('courses')
       .select('*')
@@ -468,6 +581,10 @@ export async function fetchCourseByIdServer(courseId: string): Promise<any | nul
       return null;
     }
 
+    if (data.is_published === false && !session?.isStaff) {
+      return null;
+    }
+
     return parseCourseFromRow(data);
   } catch (err) {
     console.error('fetchCourseByIdServer exception:', err);
@@ -476,7 +593,7 @@ export async function fetchCourseByIdServer(courseId: string): Promise<any | nul
 }
 
 export async function resolveItemCourseServer(itemId: string): Promise<string | null> {
-  if (!itemId) return null;
+  if (!isValidUuid(itemId)) return null;
   try {
     return await resolveCourseIdForItem(itemId);
   } catch {
@@ -489,7 +606,7 @@ export async function fetchCourseCurriculumServer(courseId: string): Promise<{
   units: any[];
   itemsByUnit: Record<string, any[]>;
 }> {
-  if (!courseId) {
+  if (!isValidUuid(courseId)) {
     return { course: null, units: [], itemsByUnit: {} };
   }
 
@@ -520,6 +637,9 @@ export async function fetchCourseCurriculumServer(courseId: string): Promise<{
     }
 
     const courseRow = courseRes.data;
+    if (courseRow && courseRow.is_published === false && !session?.isStaff) {
+      return { course: null, units: [], itemsByUnit: {} };
+    }
     const course = courseRow ? parseCourseFromRow(courseRow) : null;
 
     let canViewMedia = Boolean(session?.isStaff);
@@ -565,6 +685,9 @@ export async function fetchCourseCurriculumServer(courseId: string): Promise<{
     }
 
     for (const i of itemsRes.data || []) {
+      const protectedPdf = canViewMedia
+        ? await maskProtectedDocUrl(i.pdf_attachment_url, i.id, i.course_id, session)
+        : '';
       const mappedItem = {
         id: i.id,
         unitId: i.unit_id,
@@ -585,7 +708,7 @@ export async function fetchCourseCurriculumServer(courseId: string): Promise<{
         videoSourceType: i.video_source_type || 'internal_secured',
         obfuscatedVideoId: canExposeRawVideoSource ? i.obfuscated_video_id || '' : '',
         directVideoUrl: canExposeRawVideoSource ? i.direct_video_url || '' : '',
-        pdfAttachmentUrl: canViewMedia ? i.pdf_attachment_url || '' : '',
+        pdfAttachmentUrl: protectedPdf,
         isPrerequisiteRequired: i.is_prerequisite_required ?? true,
         createdAt: i.created_at || new Date().toISOString(),
       };
@@ -800,6 +923,7 @@ export async function deleteUnitServer(unitId: string): Promise<boolean> {
 // UNIT ITEMS SERVER ACTIONS
 // -------------------------------------------------------------
 export async function fetchItemsServer(unitId: string): Promise<any[]> {
+  if (!isValidUuid(unitId)) return [];
   try {
     const { data, error } = await supabaseAdmin
       .from('unit_items')
@@ -821,27 +945,29 @@ export async function fetchItemsServer(unitId: string): Promise<any[]> {
       (session?.isStaff && courseId && canAssistantAccessAnyCoursePerm(session, courseId, ['canAddVideos', 'canEditCourseSettings', 'canTransferContent']))
     );
 
-    return rows.map((i: any) => ({
-      id: i.id,
-      unitId: i.unit_id,
-      courseId: i.course_id,
-      itemType: i.item_type,
-      title: i.title,
-      description: i.description || '',
-      orderIndex: i.order_index || 1,
-      durationMinutes: i.duration_minutes || 0,
-      totalMarks: i.total_marks || 100,
-      passingScorePercentage: i.passing_score_percentage || 60,
-      maxExamAttempts: i.max_exam_attempts !== null && i.max_exam_attempts !== undefined ? Number(i.max_exam_attempts) : 3,
-      startDate: i.start_date || undefined,
-      endDate: i.end_date || undefined,
-      videoSourceType: i.video_source_type || 'internal_secured',
-      obfuscatedVideoId: canExposeRawVideoSource ? (i.obfuscated_video_id || '') : '',
-      directVideoUrl: canExposeRawVideoSource ? (i.direct_video_url || '') : '',
-      pdfAttachmentUrl: canViewMedia ? (i.pdf_attachment_url || '') : '',
-      isPrerequisiteRequired: i.is_prerequisite_required ?? true,
-      createdAt: i.created_at || new Date().toISOString(),
-    }));
+    return await Promise.all(
+      rows.map(async (i: any) => ({
+        id: i.id,
+        unitId: i.unit_id,
+        courseId: i.course_id,
+        itemType: i.item_type,
+        title: i.title,
+        description: i.description || '',
+        orderIndex: i.order_index || 1,
+        durationMinutes: i.duration_minutes || 0,
+        totalMarks: i.total_marks || 100,
+        passingScorePercentage: i.passing_score_percentage || 60,
+        maxExamAttempts: i.max_exam_attempts !== null && i.max_exam_attempts !== undefined ? Number(i.max_exam_attempts) : 3,
+        startDate: i.start_date || undefined,
+        endDate: i.end_date || undefined,
+        videoSourceType: i.video_source_type || 'internal_secured',
+        obfuscatedVideoId: canExposeRawVideoSource ? (i.obfuscated_video_id || '') : '',
+        directVideoUrl: canExposeRawVideoSource ? (i.direct_video_url || '') : '',
+        pdfAttachmentUrl: canViewMedia ? await maskProtectedDocUrl(i.pdf_attachment_url, i.id, i.course_id, session) : '',
+        isPrerequisiteRequired: i.is_prerequisite_required ?? true,
+        createdAt: i.created_at || new Date().toISOString(),
+      }))
+    );
   } catch (err) {
     console.error('fetchItemsServer exception:', err);
     return [];
@@ -1033,6 +1159,7 @@ export async function updateItemMetadataServer(itemId: string, metadata: {
 }
 
 export async function fetchItemByIdServer(itemId: string): Promise<any | null> {
+  if (!isValidUuid(itemId)) return null;
   try {
     const { data, error } = await supabaseAdmin
       .from('unit_items')
@@ -1069,7 +1196,7 @@ export async function fetchItemByIdServer(itemId: string): Promise<any | null> {
       videoSourceType: data.video_source_type,
       obfuscatedVideoId: canExposeRawVideoSource ? data.obfuscated_video_id : '',
       directVideoUrl: canExposeRawVideoSource ? data.direct_video_url : '',
-      pdfAttachmentUrl: canViewMedia ? data.pdf_attachment_url : '',
+      pdfAttachmentUrl: canViewMedia ? await maskProtectedDocUrl(data.pdf_attachment_url, data.id, data.course_id, session) : '',
       isPrerequisiteRequired: data.is_prerequisite_required,
       createdAt: data.created_at,
     };
@@ -1161,8 +1288,23 @@ export async function fetchQuestionsServer(itemId: string): Promise<any[]> {
 // STRICT SECURITY: Student-facing question fetcher that STRIPS all answers, ideal answers, and explanations
 export async function fetchSecuredStudentQuestionsServer(itemId: string): Promise<any[]> {
   try {
+    if (!isValidUuid(itemId)) return [];
     const session = await getServerSession();
     if (!session) return [];
+
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'quiz_fetch',
+      identifier: session.id,
+      maxAttempts: 35,
+      windowMs: 5 * 60 * 1000,
+      blockDurationMs: 5 * 60 * 1000,
+      alertOnBlock: true,
+      alertTitle: 'محاولات سحب متكررة لأسئلة الامتحانات والواجبات',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+    });
+    if (!rl.allowed) return [];
 
     const { data: itemMeta } = await supabaseAdmin
       .from('unit_items')
@@ -1192,8 +1334,43 @@ export async function fetchSecuredStudentQuestionsServer(itemId: string): Promis
         .eq('item_id', itemId)
         .maybeSingle();
 
-      if (Number(prog?.attempts_count || 0) >= maxAttempts && !prog?.is_passed) {
+      const currentAttempts = Number(prog?.attempts_count || 0);
+      if (currentAttempts >= maxAttempts && !prog?.is_passed) {
         return [];
+      }
+
+      // Record authoritative server-side exam attempt start timestamp for timed exams
+      if (itemMeta.item_type === 'exam' && Number(itemMeta.duration_minutes) > 0) {
+        const attemptNumber = currentAttempts + 1;
+        try {
+          const { data: existingSessionLogs } = await supabaseAdmin
+            .from('audit_logs')
+            .select('id, details')
+            .eq('target_entity', 'exam_attempt_session')
+            .eq('actor_id', session.id)
+            .eq('target_id', itemId)
+            .order('created_at', { ascending: false })
+            .limit(5);
+
+          const hasCurrentStart = (existingSessionLogs || []).some(
+            (l: any) => Number(l?.details?.attemptNumber) === attemptNumber && Number(l?.details?.startedAtMs) > 0
+          );
+          if (!hasCurrentStart) {
+            await supabaseAdmin.from('audit_logs').insert({
+              actor_id: session.id,
+              actor_name: session.fullName,
+              actor_role: 'student',
+              action_type: `EXAM_ATTEMPT_START_${attemptNumber}`,
+              target_entity: 'exam_attempt_session',
+              target_id: itemId,
+              details: {
+                attemptNumber,
+                startedAtMs: Date.now(),
+                durationMinutes: Number(itemMeta.duration_minutes),
+              },
+            });
+          }
+        } catch {}
       }
     } else if (!session.isTeacher) {
       if (!canAssistantAccessCoursePerm(session, itemMeta.course_id, 'canViewQuestions')) {
@@ -1464,7 +1641,7 @@ export async function submitAndGradeExamServer(payload: {
     const { itemId, answers, isSecurityTerminated } = payload;
     const studentId = session.isStaff ? payload.studentId : session.id;
 
-    if (!itemId || !studentId) {
+    if (!isValidUuid(itemId) || !isValidUuid(studentId)) {
       return {
         success: false,
         totalPoints: 0,
@@ -1475,7 +1652,34 @@ export async function submitAndGradeExamServer(payload: {
         maxExamAttempts: 3,
         isExhausted: false,
         questionResults: {},
-        error: 'بيانات غير مكتملة',
+        error: 'معرفات التقييم أو الطالب غير صالحة',
+      };
+    }
+
+    const submitRate = await checkAndConsumeRateLimit({
+      scope: 'quiz_submit',
+      identifier: studentId,
+      maxAttempts: 15,
+      windowMs: 5 * 60 * 1000,
+      blockDurationMs: 5 * 60 * 1000,
+      alertOnBlock: true,
+      alertTitle: 'إرسالات متكررة ومريبة على نموذج تسليم الامتحان',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+    });
+    if (!submitRate.allowed) {
+      return {
+        success: false,
+        totalPoints: 0,
+        earnedPoints: 0,
+        percentage: 0,
+        isPassed: false,
+        attemptsCount: 0,
+        maxExamAttempts: 3,
+        isExhausted: false,
+        questionResults: {},
+        error: 'تم إرسال طلبات متكررة جداً. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.',
       };
     }
 
@@ -1566,6 +1770,55 @@ export async function submitAndGradeExamServer(payload: {
         questionResults: {},
         error: `عذراً، لقد استنفدت جميع المحاولات المسموح بها (${maxExamAttempts} محاولات). يرجى مراجعة المعلم أو المساعد لفتح محاولة إضافية.`,
       };
+    }
+
+    // Authoritative Server-Side Exam Timer Verification (with generous 3-minute network grace window)
+    if (!session.isStaff && itemData.item_type === 'exam' && Number(itemData.duration_minutes) > 0 && !isSecurityTerminated) {
+      try {
+        const expectedAttemptNum = currentAttempts + 1;
+        const { data: timerLogs } = await supabaseAdmin
+          .from('audit_logs')
+          .select('details')
+          .eq('target_entity', 'exam_attempt_session')
+          .eq('actor_id', studentId)
+          .eq('target_id', itemId)
+          .order('created_at', { ascending: false })
+          .limit(5);
+
+        const matchingStart = (timerLogs || []).find(
+          (l: any) => Number(l?.details?.attemptNumber) === expectedAttemptNum && Number(l?.details?.startedAtMs) > 0
+        );
+        if (matchingStart?.details?.startedAtMs) {
+          const allowedWindowMs = (Number(itemData.duration_minutes) * 60 + 180) * 1000;
+          const elapsedMs = Date.now() - Number(matchingStart.details.startedAtMs);
+          if (elapsedMs > allowedWindowMs) {
+            await recordSecurityAlert({
+              actionType: 'EXAM_TIMER_TAMPER_ATTEMPT',
+              title: `محاولة تسليم امتحان بعد انتهاء الوقت الفعلي (${itemData.title || itemId})`,
+              actorId: session.id,
+              actorName: session.fullName,
+              actorRole: session.role,
+              targetId: itemId,
+              details: {
+                durationMinutes: Number(itemData.duration_minutes),
+                elapsedMinutes: Math.round(elapsedMs / 60000),
+              },
+            });
+            return {
+              success: false,
+              totalPoints: 0,
+              earnedPoints: 0,
+              percentage: 0,
+              isPassed: false,
+              attemptsCount: currentAttempts,
+              maxExamAttempts,
+              isExhausted: false,
+              questionResults: {},
+              error: 'انتهى الوقت الرسمي المعتمد على الخادم لتسليم هذا الامتحان.',
+            };
+          }
+        }
+      } catch {}
     }
 
     // For homework items, lock any pre-verified question choice to prevent interactive-oracle tampering
@@ -2232,6 +2485,26 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
     }
 
     const { itemId, questionId, chosenAnswer } = payload;
+
+    if (!isValidUuid(itemId) || !isValidUuid(questionId)) {
+      return { success: false, isCorrect: false, earnedPoints: 0, maxPoints: 1 };
+    }
+
+    const hwRl = await checkAndConsumeRateLimit({
+      scope: 'homework_verify',
+      identifier: session.id,
+      maxAttempts: 60,
+      windowMs: 5 * 60 * 1000,
+      blockDurationMs: 5 * 60 * 1000,
+      alertOnBlock: true,
+      alertTitle: 'فحص سريع متكرر لأسئلة الواجب',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+    });
+    if (!hwRl.allowed) {
+      return { success: false, isCorrect: false, earnedPoints: 0, maxPoints: 1 };
+    }
 
     const { data: itemMeta } = await supabaseAdmin
       .from('unit_items')
@@ -3247,8 +3520,29 @@ export async function resolveVideoPlaybackTicketServer(
       return { success: false, error: 'يجب تسجيل الدخول أولاً لمشاهدة المحاضرة.' };
     }
 
-    if (!courseId || !itemId) {
-      return { success: false, error: 'بيانات المحاضرة غير مكتملة.' };
+    if (!isValidUuid(courseId) || !isValidUuid(itemId)) {
+      return { success: false, error: 'بيانات المحاضرة غير صالحة.' };
+    }
+
+    const ticketRl = await checkAndConsumeRateLimit({
+      scope: 'video_ticket',
+      identifier: session.id,
+      maxAttempts: 25,
+      windowMs: 5 * 60 * 1000,
+      blockDurationMs: 5 * 60 * 1000,
+      persistToAudit: true,
+      alertOnBlock: true,
+      alertTitle: 'محاولات سحب متكررة لتذاكر تشغيل الفيديو',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+      targetId: courseId,
+    } as any);
+    if (!ticketRl.allowed) {
+      return {
+        success: false,
+        error: `تم رصد طلبات متكررة سريعة. يرجى الانتظار ${ticketRl.retryAfterSeconds} ثانية ثم إعادة تشغيل المحاضرة.`,
+      };
     }
 
     const { data: itemRow, error } = await supabaseAdmin

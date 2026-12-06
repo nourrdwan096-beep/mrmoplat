@@ -7,6 +7,7 @@ export interface SessionUserPayload {
   email: string;
   fullName: string;
   status: string;
+  iat?: number;
   exp: number;
 }
 
@@ -62,7 +63,11 @@ async function importHmacKey(): Promise<CryptoKey | null> {
 
 export async function signSessionPayload(payload: SessionUserPayload): Promise<string> {
   const enc = new TextEncoder();
-  const payloadBytes = enc.encode(JSON.stringify(payload));
+  const payloadWithIat: SessionUserPayload = {
+    ...payload,
+    iat: payload.iat || Date.now(),
+  };
+  const payloadBytes = enc.encode(JSON.stringify(payloadWithIat));
   const payloadB64 = bytesToBase64Url(payloadBytes);
   const key = await importHmacKey();
   if (!key) {
@@ -157,6 +162,75 @@ export async function verifyPendingPushBindToken(
     const json = new TextDecoder().decode(base64UrlToBytes(payloadB64));
     const parsed = JSON.parse(json) as PendingPushBindPayload;
     if (parsed?.purpose !== 'pending_push_bind' || !parsed.studentId || !parsed.exp) return null;
+    if (Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export interface DocumentAccessPayload {
+  purpose: 'document_access';
+  itemId: string;
+  courseId: string;
+  userId: string;
+  exp: number;
+}
+
+export async function signDocumentAccessToken(params: {
+  itemId: string;
+  courseId: string;
+  userId: string;
+  ttlMs?: number;
+}): Promise<string> {
+  const enc = new TextEncoder();
+  const payload: DocumentAccessPayload = {
+    purpose: 'document_access',
+    itemId: params.itemId,
+    courseId: params.courseId,
+    userId: params.userId,
+    exp: Date.now() + (params.ttlMs || 1000 * 60 * 60 * 6), // 6 hours
+  };
+  const payloadB64 = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
+  const key = await importHmacKey();
+  if (!key) {
+    throw new Error('Server document signing secret is not configured');
+  }
+  const signatureBuffer = await globalThis.crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
+  const sigB64 = bytesToBase64Url(new Uint8Array(signatureBuffer));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyDocumentAccessToken(
+  token: string | undefined | null
+): Promise<DocumentAccessPayload | null> {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  try {
+    const enc = new TextEncoder();
+    const key = await importHmacKey();
+    if (!key) return null;
+    const sigBytes = base64UrlToBytes(sigB64);
+    const sigArrayBuffer = new Uint8Array(sigBytes).buffer;
+    const isValid = await globalThis.crypto.subtle.verify('HMAC', key, sigArrayBuffer, enc.encode(payloadB64));
+    if (!isValid) return null;
+
+    const json = new TextDecoder().decode(base64UrlToBytes(payloadB64));
+    const parsed = JSON.parse(json) as DocumentAccessPayload;
+    if (
+      parsed?.purpose !== 'document_access' ||
+      !parsed.itemId ||
+      !parsed.courseId ||
+      !parsed.userId ||
+      !parsed.exp
+    ) {
+      return null;
+    }
     if (Date.now() > parsed.exp) return null;
     return parsed;
   } catch {

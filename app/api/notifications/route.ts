@@ -1,8 +1,8 @@
 // File: /app/applet/app/api/notifications/route.ts
-import * as entry from '../../../../../app/api/notifications/route.js'
+import * as entry from './route.js'
 import type { NextRequest } from 'next/server.js'
 
-type TEntry = typeof import('../../../../../app/api/notifications/route.js')
+type TEntry = typeof import('./route.js')
 
 type SegmentParams<T extends Object = any> = T extends Record<string, any>
   ? { [K in keyof T]: T[K] extends string ? string | string[] | undefined : never }
