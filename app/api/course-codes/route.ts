@@ -1,347 +1,207 @@
-// File: /app/applet/app/api/course-codes/route.ts
-import * as entry from './route.js'
-import type { NextRequest } from 'next/server.js'
+import { NextRequest, NextResponse } from 'next/server';
+import { supabaseAdmin } from '@/lib/supabaseServer';
+import {
+  requireStaffSession,
+  verifySameOriginRequest,
+  canAssistantAccessCoursePerm,
+  canAssistantAccessAnyCoursePerm,
+} from '@/lib/serverAuth';
+import { checkAndConsumeRateLimit, isValidUuid } from '@/lib/securityGuard';
 
-type TEntry = typeof import('./route.js')
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
 
-type SegmentParams<T extends Object = any> = T extends Record<string, any>
-  ? { [K in keyof T]: T[K] extends string ? string | string[] | undefined : never }
-  : T
+// GET: Fetch codes for a specific course or allowed courses (staff-only + granular perm check)
+export async function GET(req: NextRequest) {
+  try {
+    const staff = await requireStaffSession();
+    if (!staff) {
+      return NextResponse.json({ success: false, error: 'Unauthorized', codes: [] }, { status: 401 });
+    }
 
-// Check that the entry is a valid entry
-checkFields<Diff<{
-  GET?: Function
-  HEAD?: Function
-  OPTIONS?: Function
-  POST?: Function
-  PUT?: Function
-  DELETE?: Function
-  PATCH?: Function
-  config?: {}
-  generateStaticParams?: Function
-  revalidate?: RevalidateRange<TEntry> | false
-  dynamic?: 'auto' | 'force-dynamic' | 'error' | 'force-static'
-  dynamicParams?: boolean
-  fetchCache?: 'auto' | 'force-no-store' | 'only-no-store' | 'default-no-store' | 'default-cache' | 'only-cache' | 'force-cache'
-  preferredRegion?: 'auto' | 'global' | 'home' | string | string[]
-  runtime?: 'nodejs' | 'experimental-edge' | 'edge'
-  maxDuration?: number
-  
-}, TEntry, ''>>()
+    const { searchParams } = new URL(req.url);
+    const courseId = searchParams.get('courseId');
 
-type RouteContext = { params: Promise<SegmentParams> }
-// Check the prop type of the entry function
-if ('GET' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'GET'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'GET'>>
-      },
-      'GET'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'GET'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'GET'>>
-      },
-      'GET'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'GET',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'GET',
-        __return_type__: ReturnType<MaybeField<TEntry, 'GET'>>
-      },
-      'GET'
-    >
-  >()
-}
-// Check the prop type of the entry function
-if ('HEAD' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'HEAD'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'HEAD'>>
-      },
-      'HEAD'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'HEAD'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'HEAD'>>
-      },
-      'HEAD'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'HEAD',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'HEAD',
-        __return_type__: ReturnType<MaybeField<TEntry, 'HEAD'>>
-      },
-      'HEAD'
-    >
-  >()
-}
-// Check the prop type of the entry function
-if ('OPTIONS' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'OPTIONS'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'OPTIONS'>>
-      },
-      'OPTIONS'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'OPTIONS'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'OPTIONS'>>
-      },
-      'OPTIONS'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'OPTIONS',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'OPTIONS',
-        __return_type__: ReturnType<MaybeField<TEntry, 'OPTIONS'>>
-      },
-      'OPTIONS'
-    >
-  >()
-}
-// Check the prop type of the entry function
-if ('POST' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'POST'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'POST'>>
-      },
-      'POST'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'POST'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'POST'>>
-      },
-      'POST'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'POST',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'POST',
-        __return_type__: ReturnType<MaybeField<TEntry, 'POST'>>
-      },
-      'POST'
-    >
-  >()
-}
-// Check the prop type of the entry function
-if ('PUT' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'PUT'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'PUT'>>
-      },
-      'PUT'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'PUT'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'PUT'>>
-      },
-      'PUT'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'PUT',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'PUT',
-        __return_type__: ReturnType<MaybeField<TEntry, 'PUT'>>
-      },
-      'PUT'
-    >
-  >()
-}
-// Check the prop type of the entry function
-if ('DELETE' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'DELETE'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'DELETE'>>
-      },
-      'DELETE'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'DELETE'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'DELETE'>>
-      },
-      'DELETE'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'DELETE',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'DELETE',
-        __return_type__: ReturnType<MaybeField<TEntry, 'DELETE'>>
-      },
-      'DELETE'
-    >
-  >()
-}
-// Check the prop type of the entry function
-if ('PATCH' in entry) {
-  checkFields<
-    Diff<
-      ParamCheck<Request | NextRequest>,
-      {
-        __tag__: 'PATCH'
-        __param_position__: 'first'
-        __param_type__: FirstArg<MaybeField<TEntry, 'PATCH'>>
-      },
-      'PATCH'
-    >
-  >()
-  checkFields<
-    Diff<
-      ParamCheck<RouteContext>,
-      {
-        __tag__: 'PATCH'
-        __param_position__: 'second'
-        __param_type__: SecondArg<MaybeField<TEntry, 'PATCH'>>
-      },
-      'PATCH'
-    >
-  >()
-  
-  checkFields<
-    Diff<
-      {
-        __tag__: 'PATCH',
-        __return_type__: Response | void | never | Promise<Response | void | never>
-      },
-      {
-        __tag__: 'PATCH',
-        __return_type__: ReturnType<MaybeField<TEntry, 'PATCH'>>
-      },
-      'PATCH'
-    >
-  >()
+    if (courseId && !isValidUuid(courseId)) {
+      return NextResponse.json({ success: false, error: 'Invalid courseId', codes: [] }, { status: 400 });
+    }
+
+    if (!staff.isTeacher && courseId) {
+      if (!canAssistantAccessAnyCoursePerm(staff, courseId, ['canGenerateCodes', 'canViewCourseStudents'])) {
+        return NextResponse.json({ success: false, error: 'Forbidden', codes: [] }, { status: 403 });
+      }
+    }
+
+    let query = supabaseAdmin
+      .from('course_activation_codes')
+      .select('*, courses(id, title, price)')
+      .order('created_at', { ascending: false });
+
+    if (courseId) {
+      query = query.eq('course_id', courseId);
+    } else if (!staff.isTeacher && !staff.assistantMatrix?.canManageAllCourses) {
+      const allowed = (staff.assistantMatrix?.assignedCourseIds || []).filter((cid) =>
+        canAssistantAccessAnyCoursePerm(staff, cid, ['canGenerateCodes', 'canViewCourseStudents'])
+      );
+      if (allowed.length === 0) {
+        return NextResponse.json({ success: true, codes: [] });
+      }
+      query = query.in('course_id', allowed);
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      console.warn('API /api/course-codes GET error:', error.message);
+      return NextResponse.json({ success: false, error: error.message, codes: [] }, { status: 200 });
+    }
+
+    return NextResponse.json({ success: true, codes: data || [] });
+  } catch (err: any) {
+    console.error('API /api/course-codes GET fatal error:', err);
+    return NextResponse.json({ success: false, error: err?.message, codes: [] }, { status: 200 });
+  }
 }
 
-// Check the arguments and return type of the generateStaticParams function
-if ('generateStaticParams' in entry) {
-  checkFields<Diff<{ params: SegmentParams }, FirstArg<MaybeField<TEntry, 'generateStaticParams'>>, 'generateStaticParams'>>()
-  checkFields<Diff<{ __tag__: 'generateStaticParams', __return_type__: any[] | Promise<any[]> }, { __tag__: 'generateStaticParams', __return_type__: ReturnType<MaybeField<TEntry, 'generateStaticParams'>> }>>()
+// POST: Insert or Upsert activation codes (staff-only + canGenerateCodes check)
+export async function POST(req: NextRequest) {
+  try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
+    const staff = await requireStaffSession();
+    if (!staff) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'course_codes_post',
+      identifier: staff.id,
+      maxAttempts: 25,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json({ success: false, error: 'تم تجاوز حد الطلبات المؤقت' }, { status: 429 });
+    }
+
+    const body = await req.json();
+    const codes = Array.isArray(body?.codes) ? body.codes.slice(0, 200) : [];
+
+    if (codes.length === 0) {
+      return NextResponse.json({ success: false, message: 'No codes provided' }, { status: 400 });
+    }
+
+    for (const c of codes) {
+      const cid = c.courseId || c.course_id;
+      const codeStr = typeof c.code === 'string' ? c.code.trim() : '';
+      if (!isValidUuid(cid) || (c.id && !isValidUuid(c.id)) || codeStr.length < 4 || codeStr.length > 64) {
+        return NextResponse.json({ success: false, error: 'Invalid code UUID or format' }, { status: 400 });
+      }
+    }
+
+    if (!staff.isTeacher) {
+      for (const c of codes) {
+        const cid = c.courseId || c.course_id;
+        if (!cid || !canAssistantAccessCoursePerm(staff, cid, 'canGenerateCodes')) {
+          return NextResponse.json({ success: false, error: 'غير مصرح للمساعد بإصدار أكواد لهذا الكورس' }, { status: 403 });
+        }
+      }
+    }
+
+    const payload = codes.map((c: any) => ({
+      id: c.id || crypto.randomUUID(),
+      course_id: c.courseId || c.course_id,
+      code: String(c.code).trim().toUpperCase().slice(0, 64),
+      batch_name: String(c.batchName || c.batch_name || 'دفعة عامة').slice(0, 150),
+      is_used: Boolean(c.isUsed || c.is_used || false),
+      created_by: staff.id,
+    }));
+
+    const { data, error } = await supabaseAdmin
+      .from('course_activation_codes')
+      .upsert(payload, { onConflict: 'id' })
+      .select();
+
+    if (error) {
+      console.warn('API /api/course-codes POST error:', error.message);
+      return NextResponse.json({ success: false, error: error.message }, { status: 200 });
+    }
+
+    try {
+      await supabaseAdmin.from('audit_logs').insert([{
+        actor_id: staff.id,
+        actor_name: staff.fullName,
+        actor_role: staff.role,
+        action_type: 'GENERATE_ACTIVATION_CODES',
+        target_entity: 'course_activation_codes',
+        target_id: payload[0]?.course_id || null,
+        details: { count: payload.length, batchName: payload[0]?.batch_name },
+      }]);
+    } catch {}
+
+    return NextResponse.json({ success: true, inserted: data?.length || payload.length, data });
+  } catch (err: any) {
+    console.error('API /api/course-codes POST fatal error:', err);
+    return NextResponse.json({ success: false, error: err?.message }, { status: 200 });
+  }
 }
 
-export interface PageProps {
-  params?: Promise<SegmentParams>
-  searchParams?: Promise<any>
+// DELETE: Remove an activation code by ID (staff-only + canDeleteCodes check)
+export async function DELETE(req: NextRequest) {
+  try {
+    if (!verifySameOriginRequest(req)) {
+      return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
+    }
+    const staff = await requireStaffSession();
+    if (!staff) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+
+    if (!id || !isValidUuid(id)) {
+      return NextResponse.json({ success: false, message: 'Valid Code ID is required' }, { status: 400 });
+    }
+
+    const { data: codeRow } = await supabaseAdmin
+      .from('course_activation_codes')
+      .select('id, course_id, code')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (!staff.isTeacher) {
+      if (!codeRow?.course_id || !canAssistantAccessCoursePerm(staff, codeRow.course_id, 'canDeleteCodes')) {
+        return NextResponse.json({ success: false, error: 'غير مصرح للمساعد بحذف أكواد هذا الكورس' }, { status: 403 });
+      }
+    }
+
+    const { error } = await supabaseAdmin
+      .from('course_activation_codes')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      console.warn('API /api/course-codes DELETE error:', error.message);
+      return NextResponse.json({ success: false, error: error.message }, { status: 200 });
+    }
+
+    try {
+      await supabaseAdmin.from('audit_logs').insert([{
+        actor_id: staff.id,
+        actor_name: staff.fullName,
+        actor_role: staff.role,
+        action_type: 'DELETE_ACTIVATION_CODE',
+        target_entity: 'course_activation_codes',
+        target_id: id,
+        details: { courseId: codeRow?.course_id, code: codeRow?.code },
+      }]);
+    } catch {}
+
+    return NextResponse.json({ success: true, deletedId: id });
+  } catch (err: any) {
+    console.error('API /api/course-codes DELETE fatal error:', err);
+    return NextResponse.json({ success: false, error: err?.message }, { status: 200 });
+  }
 }
-export interface LayoutProps {
-  children?: React.ReactNode
-
-  params?: Promise<SegmentParams>
-}
-
-// =============
-// Utility types
-type RevalidateRange<T> = T extends { revalidate: any } ? NonNegative<T['revalidate']> : never
-
-// If T is unknown or any, it will be an empty {} type. Otherwise, it will be the same as Omit<T, keyof Base>.
-type OmitWithTag<T, K extends keyof any, _M> = Omit<T, K>
-type Diff<Base, T extends Base, Message extends string = ''> = 0 extends (1 & T) ? {} : OmitWithTag<T, keyof Base, Message>
-
-type FirstArg<T extends Function> = T extends (...args: [infer T, any]) => any ? unknown extends T ? any : T : never
-type SecondArg<T extends Function> = T extends (...args: [any, infer T]) => any ? unknown extends T ? any : T : never
-type MaybeField<T, K extends string> = T extends { [k in K]: infer G } ? G extends Function ? G : never : never
-
-type ParamCheck<T> = {
-  __tag__: string
-  __param_position__: string
-  __param_type__: T
-}
-
-function checkFields<_ extends { [k in keyof any]: never }>() {}
-
-// https://github.com/sindresorhus/type-fest
-type Numeric = number | bigint
-type Zero = 0 | 0n
-type Negative<T extends Numeric> = T extends Zero ? never : `${T}` extends `-${string}` ? T : never
-type NonNegative<T extends Numeric> = T extends Zero ? T : Negative<T> extends never ? T : '__invalid_negative_number__'

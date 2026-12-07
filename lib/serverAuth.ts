@@ -292,7 +292,7 @@ export function verifySameOriginRequest(req: NextRequest): boolean {
   if (xrw === 'XMLHttpRequest') {
     return true;
   }
-  const hasSessionCookie = Boolean(req.cookies.get(SESSION_COOKIE_NAME)?.value);
+  const hasSessionCookie = req.cookies.getAll(SESSION_COOKIE_NAME).some((c) => Boolean(c.value));
   return !hasSessionCookie;
 }
 

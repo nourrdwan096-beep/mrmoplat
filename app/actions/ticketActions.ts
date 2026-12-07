@@ -12,6 +12,9 @@ function isUuid(str: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
 }
 
+const ALLOWED_TICKET_STATUSES = new Set(['open', 'in_progress', 'resolved', 'closed']);
+const ALLOWED_TICKET_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent']);
+
 function toValidUuid(seed: string): string {
   if (isUuid(seed)) return seed;
   let hash = 0;
@@ -177,6 +180,9 @@ export async function createTicket(data: {
   const cleanSubject = sanitizePlainText(data.subject, 220) || 'استفسار عام';
   const cleanDescription = sanitizePlainText(data.description, 4000) || (serializedAttachment ? '📎 صورة مرفقة' : '');
 
+  const safeType = data.ticket_type === 'academic' ? 'academic' : 'technical';
+  const safePriority = data.priority && ALLOWED_TICKET_PRIORITIES.has(data.priority) ? data.priority : 'normal';
+
   try {
     const { data: newTicket, error } = await supabaseAdmin
       .from('support_tickets')
@@ -185,11 +191,11 @@ export async function createTicket(data: {
         ticket_number: ticketNumber,
         student_id: studentUuid,
         course_id: courseUuid,
-        ticket_type: data.ticket_type,
+        ticket_type: safeType,
         subject: cleanSubject,
         description: cleanDescription,
         status: 'open',
-        priority: data.priority || 'normal',
+        priority: safePriority,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       }])
@@ -255,9 +261,12 @@ export async function createTicket(data: {
 export async function updateTicketStatus(
   ticketId: string,
   status: 'open' | 'in_progress' | 'resolved' | 'closed',
-  actor?: { id?: string; name?: string; role?: string }
+  _actor?: { id?: string; name?: string; role?: string }
 ) {
   try {
+    if (!isUuid(ticketId) || !ALLOWED_TICKET_STATUSES.has(status)) {
+      return null;
+    }
     const session = await requireStaffSession();
     if (!session) return null;
 
@@ -288,22 +297,20 @@ export async function updateTicketStatus(
       .select()
       .single();
 
-    if (actor?.id) {
-      try {
-        await supabaseAdmin.from('audit_logs').insert([{
-          id: crypto.randomUUID(),
-          actor_id: toValidUuid(actor.id),
-          actor_name: actor.name || 'Staff',
-          actor_role: (actor.role as any) || 'teacher',
-          action_type: `UPDATE_TICKET_STATUS (${status})`,
-          target_entity: 'support_tickets',
-          target_id: ticketId,
-          details: { newStatus: status },
-          created_at: new Date().toISOString(),
-        }]);
-      } catch (logErr) {
-        console.warn('Failed to insert audit log for updateTicketStatus:', logErr);
-      }
+    try {
+      await supabaseAdmin.from('audit_logs').insert([{
+        id: crypto.randomUUID(),
+        actor_id: toValidUuid(session.id),
+        actor_name: session.fullName || 'Staff',
+        actor_role: session.role as any,
+        action_type: `UPDATE_TICKET_STATUS (${status})`,
+        target_entity: 'support_tickets',
+        target_id: ticketId,
+        details: { newStatus: status },
+        created_at: new Date().toISOString(),
+      }]);
+    } catch (logErr) {
+      console.warn('Failed to insert audit log for updateTicketStatus:', logErr);
     }
 
     try {
@@ -327,14 +334,14 @@ export async function assignTicketToAssistant(
   _actor?: { id?: string; name?: string; role?: string }
 ) {
   try {
+    if (!isUuid(ticketId) || !isUuid(assistantId)) return null;
     const teacher = await requireTeacherSession();
     if (!teacher) return null;
 
-    const assistantUuid = toValidUuid(assistantId);
     const { data: asstProfile } = await supabaseAdmin
       .from('profiles')
       .select('id, full_name, role')
-      .eq('id', assistantUuid)
+      .eq('id', assistantId)
       .eq('role', 'assistant')
       .maybeSingle();
 
@@ -362,7 +369,7 @@ export async function assignTicketToAssistant(
         action_type: 'ASSIGN_TICKET',
         target_entity: 'support_tickets',
         target_id: ticketId,
-        details: { assistantId: asstProfile.id, assistantName: asstProfile.full_name || assistantName },
+        details: { assistantId: asstProfile.id, assistantName: asstProfile.full_name || sanitizePlainText(assistantName, 100) },
         created_at: new Date().toISOString(),
       }]);
     } catch {}
@@ -382,6 +389,7 @@ export async function assignTicketToAssistant(
 // Get messages for a ticket
 export async function getTicketMessages(ticketId: string) {
   try {
+    if (!isUuid(ticketId)) return [];
     const session = await getServerSession();
     if (!session) return [];
 
@@ -393,6 +401,24 @@ export async function getTicketMessages(ticketId: string) {
         .maybeSingle();
       if (!ticketCheck || ticketCheck.student_id !== toValidUuid(session.id)) {
         return [];
+      }
+    } else if (!session.isTeacher) {
+      const { data: ticketRow } = await supabaseAdmin
+        .from('support_tickets')
+        .select('ticket_type, course_id, assigned_to_assistant_id')
+        .eq('id', ticketId)
+        .maybeSingle();
+      if (!ticketRow) return [];
+      const m = session.assistantMatrix;
+      const isAssigned = ticketRow.assigned_to_assistant_id === session.id;
+      if (!isAssigned) {
+        if (ticketRow.ticket_type === 'technical' && !m?.canHandleTechnicalSupport) return [];
+        if (ticketRow.ticket_type === 'academic') {
+          if (!m?.canHandleAcademicSupport) return [];
+          if (ticketRow.course_id && !m?.canManageAllCourses && !(m?.assignedCourseIds || []).includes(ticketRow.course_id)) {
+            return [];
+          }
+        }
       }
     }
 
@@ -431,6 +457,7 @@ export async function addTicketMessage(
   attachmentInput?: string | string[] | null
 ) {
   try {
+    if (!isUuid(ticketId)) return null;
     const session = await getServerSession();
     if (!session) return null;
 
@@ -466,7 +493,7 @@ export async function addTicketMessage(
     const senderRole = session.role;
     const isStaff = session.isStaff;
     const serializedAttachment = serializeSupportAttachments(attachmentInput);
-    const cleanMsg = (message || '').trim() || (serializedAttachment ? '📎 صورة مرفقة' : '');
+    const cleanMsg = sanitizePlainText(message, 4000) || (serializedAttachment ? '📎 صورة مرفقة' : '');
     if (!cleanMsg) return null;
 
     const updatePayload: Record<string, any> = { updated_at: new Date().toISOString() };

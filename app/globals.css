@@ -206,11 +206,59 @@ html {
     padding: 0 !important;
     margin: 0 !important;
     width: 100% !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+
+  #student-mind-map-printable.mm-bw-mode,
+  #student-mind-map-printable.mm-bw-mode * {
+    background-color: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+    border-color: #0f172a !important;
+    box-shadow: none !important;
+    filter: grayscale(100%) !important;
+  }
+
+  #student-mind-map-printable.mm-bw-mode .mm-subject-header {
+    background-color: #f1f5f9 !important;
+    border-bottom: 1.5px solid #0f172a !important;
+  }
+
+  #student-mind-map-printable.mm-bw-mode svg path,
+  #student-mind-map-printable.mm-bw-mode svg line,
+  #student-mind-map-printable.mm-bw-mode svg circle {
+    stroke: #0f172a !important;
+  }
+}
+
+.mm-bw-mode {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #0f172a !important;
+}
+
+.mm-bw-mode.mm-paper-grid {
+  background-image:
+    linear-gradient(to right, rgba(15, 23, 42, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.08) 1px, transparent 1px) !important;
+}
+
+.mm-bw-mode.mm-paper-ruled,
+.mm-bw-mode.mm-paper-english {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 31px,
+    rgba(15, 23, 42, 0.1) 31px,
+    rgba(15, 23, 42, 0.1) 32px
+  ) !important;
+}
+
+.mm-bw-mode.mm-paper-dots {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.22) 1.2px, transparent 1.2px) !important;
 }
 
 .print-only {

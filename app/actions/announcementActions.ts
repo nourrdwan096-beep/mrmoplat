@@ -2,6 +2,7 @@
 
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { getServerSession, requireStaffSession } from '@/lib/serverAuth';
+import { sanitizePlainText } from '@/lib/securityGuard';
 
 const isValidUUID = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
@@ -95,16 +96,22 @@ export async function createAnnouncementServerAction(payload: {
     return { success: false, error: 'غير مصرح لك بنشر الإعلانات.' };
   }
 
+  const cleanTitle = sanitizePlainText(payload.title, 220);
+  const cleanContent = sanitizePlainText(payload.content, 5000);
+  if (!cleanTitle || !cleanContent) {
+    return { success: false, error: 'عنوان الإعلان ونصه مطلوبان.' };
+  }
+
   try {
     const { data, error } = await supabaseAdmin
       .from('announcements')
       .insert([
         {
-          title: payload.title,
-          content: payload.content,
-          image_url: payload.imageUrl,
-          target_stage: payload.targetStage,
-          target_grade: payload.targetGrade,
+          title: cleanTitle,
+          content: cleanContent,
+          image_url: payload.imageUrl || null,
+          target_stage: payload.targetStage === 'middle' || payload.targetStage === 'high' ? payload.targetStage : null,
+          target_grade: payload.targetGrade && [1, 2, 3].includes(Number(payload.targetGrade)) ? Number(payload.targetGrade) : null,
           is_published: payload.isPublished ?? true,
         },
       ])
@@ -123,8 +130,8 @@ export async function createAnnouncementServerAction(payload: {
           sendPushToFilteredStudents(
             { stage: payload.targetStage || null, grade: payload.targetGrade || null },
             {
-              title: `📢 ${payload.title || 'إعلان جديد في المنصة'}`,
-              body: (payload.content || '').trim().slice(0, 160) || 'إعلان جديد من مستر محمد رضوان.',
+              title: `📢 ${cleanTitle || 'إعلان جديد في المنصة'}`,
+              body: cleanContent.slice(0, 160) || 'إعلان جديد من مستر محمد رضوان.',
               url: '/student',
               tag: `announcement_${data?.id || Date.now()}`,
             }
@@ -156,18 +163,24 @@ export async function updateAnnouncementServerAction(
   }
 
   if (!isValidUUID(id)) {
-    return { success: true, data: { ...payload, id } };
+    return { success: false, error: 'معرف الإعلان غير صالح.' };
+  }
+
+  const cleanTitle = sanitizePlainText(payload.title, 220);
+  const cleanContent = sanitizePlainText(payload.content, 5000);
+  if (!cleanTitle || !cleanContent) {
+    return { success: false, error: 'عنوان الإعلان ونصه مطلوبان.' };
   }
 
   try {
     const { data, error } = await supabaseAdmin
       .from('announcements')
       .update({
-        title: payload.title,
-        content: payload.content,
-        image_url: payload.imageUrl,
-        target_stage: payload.targetStage,
-        target_grade: payload.targetGrade,
+        title: cleanTitle,
+        content: cleanContent,
+        image_url: payload.imageUrl || null,
+        target_stage: payload.targetStage === 'middle' || payload.targetStage === 'high' ? payload.targetStage : null,
+        target_grade: payload.targetGrade && [1, 2, 3].includes(Number(payload.targetGrade)) ? Number(payload.targetGrade) : null,
         is_published: payload.isPublished ?? true,
       })
       .eq('id', id)

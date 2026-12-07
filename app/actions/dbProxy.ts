@@ -793,6 +793,7 @@ export async function saveCourseServer(course: any): Promise<any> {
 }
 
 export async function deleteCourseServer(courseId: string): Promise<boolean> {
+  if (!isValidUuid(courseId)) return false;
   const staff = await requireStaffSession();
   if (!staff || !staff.isTeacher) {
     throw new Error('غير مصرح بحذف الكورسات — صلاحية حصرية للمعلم فقط');
@@ -813,6 +814,7 @@ export async function deleteCourseServer(courseId: string): Promise<boolean> {
 // COURSE UNITS SERVER ACTIONS
 // -------------------------------------------------------------
 export async function fetchUnitsServer(courseId: string): Promise<any[]> {
+  if (!isValidUuid(courseId)) return [];
   try {
     const { data, error } = await supabaseAdmin
       .from('course_units')
@@ -897,6 +899,7 @@ export async function saveUnitServer(unit: any): Promise<any> {
 }
 
 export async function deleteUnitServer(unitId: string): Promise<boolean> {
+  if (!isValidUuid(unitId)) return false;
   const staff = await requireStaffSession();
   if (!staff) {
     throw new Error('غير مصرح بحذف الوحدات');
@@ -1108,6 +1111,9 @@ export async function updateItemMetadataServer(itemId: string, metadata: {
   isPrerequisiteRequired?: boolean;
 }): Promise<{ success: boolean; item?: any; error?: string }> {
   try {
+    if (!isValidUuid(itemId)) {
+      return { success: false, error: 'معرف المحتوى غير صالح' };
+    }
     const staff = await requireStaffSession();
     if (!staff) {
       return { success: false, error: 'غير مصرح بتحديث بيانات العنصر' };
@@ -1207,6 +1213,7 @@ export async function fetchItemByIdServer(itemId: string): Promise<any | null> {
 }
 
 export async function deleteItemServer(itemId: string): Promise<boolean> {
+  if (!isValidUuid(itemId)) return false;
   const staff = await requireStaffSession();
   if (!staff) {
     throw new Error('غير مصرح بحذف عناصر المنهج');
@@ -1234,6 +1241,7 @@ export async function deleteItemServer(itemId: string): Promise<boolean> {
 // -------------------------------------------------------------
 export async function fetchQuestionsServer(itemId: string): Promise<any[]> {
   try {
+    if (!isValidUuid(itemId)) return [];
     const staff = await requireStaffSession();
     if (!staff) {
       return [];
@@ -1429,6 +1437,7 @@ export async function fetchSecuredStudentQuestionsServer(itemId: string): Promis
 
 export async function saveQuestionsServer(itemId: string, questions: any[]): Promise<boolean> {
   try {
+    if (!isValidUuid(itemId)) return false;
     const staff = await requireStaffSession();
     if (!staff) {
       return false;
@@ -1500,6 +1509,9 @@ export async function appendQuestionsServer(
   newQuestions: any[]
 ): Promise<{ success: boolean; insertedCount: number; totalMarks?: number; error?: string }> {
   try {
+    if (!isValidUuid(itemId)) {
+      return { success: false, insertedCount: 0, error: 'معرف الامتحان أو الواجب غير صالح' };
+    }
     const staff = await requireStaffSession();
     if (!staff) {
       return { success: false, insertedCount: 0, error: 'غير مصرح بإضافة الأسئلة' };
@@ -2711,6 +2723,7 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
 // -------------------------------------------------------------
 export async function fetchCodesServer(courseId?: string): Promise<any[]> {
   try {
+    if (courseId && !isValidUuid(courseId)) return [];
     const staff = await requireStaffSession();
     if (!staff) return [];
 
@@ -2805,6 +2818,7 @@ export async function insertCodesServer(codes: any[]): Promise<boolean> {
 
 export async function deleteActivationCodeServer(codeId: string): Promise<{ success: boolean; error?: string }> {
   try {
+    if (!isValidUuid(codeId)) return { success: false, error: 'معرف الكود غير صالح' };
     const staff = await requireStaffSession();
     if (!staff) return { success: false, error: 'غير مصرح بحذف أكواد التفعيل' };
 
@@ -2847,6 +2861,7 @@ export async function deleteActivationCodeServer(codeId: string): Promise<{ succ
 
 export async function markCodeUsedServer(codeId: string, studentId: string, nowIso: string): Promise<boolean> {
   try {
+    if (!isValidUuid(codeId) || !isValidUuid(studentId)) return false;
     const staff = await requireStaffSession();
     if (!staff) return false;
 
@@ -2861,16 +2876,19 @@ export async function markCodeUsedServer(codeId: string, studentId: string, nowI
       }
     }
 
-    const { error } = await supabaseAdmin
+    const { data: claimed, error } = await supabaseAdmin
       .from('course_activation_codes')
       .update({
         is_used: true,
         used_by_student_id: studentId,
         used_at: nowIso,
       })
-      .eq('id', codeId);
+      .eq('id', codeId)
+      .eq('is_used', false)
+      .select('id')
+      .maybeSingle();
     if (error) console.error('markCodeUsedServer error:', error);
-    return !error;
+    return !error && Boolean(claimed);
   } catch (err) {
     console.error('markCodeUsedServer exception:', err);
     return false;
@@ -2911,7 +2929,7 @@ export async function saveEnrollmentServer(enrollment: any, walletTx?: any): Pro
 
     const targetStudentId = session.isStaff ? enrollment.studentId : session.id;
     const courseId = enrollment?.courseId;
-    if (!targetStudentId || !courseId) return false;
+    if (!targetStudentId || !courseId || !isValidUuid(targetStudentId) || !isValidUuid(courseId)) return false;
 
     // Students may only self-enroll directly into explicitly FREE courses; paid courses require activation code or staff
     if (!session.isStaff) {
@@ -2990,6 +3008,9 @@ export async function syncLocalCoursesServer(localCourses: any[]): Promise<any[]
 
 export async function fetchCourseEnrolledStudentsDataServer(courseId: string) {
   try {
+    if (!isValidUuid(courseId)) {
+      return { success: false, enrollments: [], progress: [], deviceCountsByStudent: {} as Record<string, number> };
+    }
     const staff = await requireStaffSession();
     if (!staff) {
       return { success: false, enrollments: [], progress: [], deviceCountsByStudent: {} as Record<string, number> };

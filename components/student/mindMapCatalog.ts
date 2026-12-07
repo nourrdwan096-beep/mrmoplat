@@ -6,9 +6,22 @@ export type MindMapShape =
   | 'organic_clouds'
   | 'formal_sheet'
   | 'timeline_roadmap'
-  | 'kanban_board';
-export type MindMapPaperStyle = 'plain' | 'cream' | 'grid' | 'ruled' | 'dots';
+  | 'kanban_board'
+  | 'hierarchical_org'
+  | 'radial_orbit'
+  | 'cornell_grid'
+  | 'bullet_outline';
+
+export type MindMapPaperStyle =
+  | 'plain'
+  | 'cream'
+  | 'grid'
+  | 'ruled'
+  | 'dots'
+  | 'english';
+
 export type MindMapScope = 'daily' | 'weekly' | 'monthly';
+export type MindMapPrintColorMode = 'color' | 'bw';
 export type BranchPriority = 'normal' | 'high' | 'quick';
 
 export interface WordStyleRule {
@@ -17,6 +30,12 @@ export interface WordStyleRule {
   highlight?: string;
   bold?: boolean;
   underline?: boolean;
+}
+
+export interface MindMapSubBranchItem {
+  id: string;
+  text: string;
+  completed: boolean;
 }
 
 export interface MindMapBranchItem {
@@ -29,6 +48,8 @@ export interface MindMapBranchItem {
   lineHighlight?: string;
   bold?: boolean;
   wordStyles?: WordStyleRule[];
+  subItems?: MindMapSubBranchItem[];
+  notes?: string;
 }
 
 export interface MindMapSubjectNode {
@@ -50,8 +71,23 @@ export interface MindMapDocument {
   paper: MindMapPaperStyle;
   motto: string;
   showCheckboxesInPrint: boolean;
+  printColorMode?: MindMapPrintColorMode;
   subjects: MindMapSubjectNode[];
   updatedAt: string;
+}
+
+export function createSafeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
+  }
+  const arr = new Uint32Array(2);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(arr);
+  } else {
+    arr[0] = Date.now() & 0xffffffff;
+    arr[1] = performance.now() | 0;
+  }
+  return `${prefix}_${arr[0].toString(36)}${arr[1].toString(36)}`;
 }
 
 export interface SubjectPalette {
@@ -243,11 +279,359 @@ export const ACADEMIC_TRACKS: AcademicTrackDefinition[] = [
   },
 ];
 
+export interface MindMapTemplateBranchBlueprint {
+  text: string;
+  priority?: BranchPriority;
+  subItems?: string[];
+}
+
+export interface MindMapTemplateSubjectBlueprint {
+  name: string;
+  emoji: string;
+  colorId: string;
+  items: MindMapTemplateBranchBlueprint[];
+}
+
+export interface MindMapStarterTemplate {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: 'blank' | 'english' | 'revision' | 'planning';
+  defaultShape: MindMapShape;
+  defaultScope: MindMapScope;
+  defaultPaper: MindMapPaperStyle;
+  defaultMotto: string;
+  subjects: MindMapTemplateSubjectBlueprint[];
+}
+
+export const MIND_MAP_STARTER_TEMPLATES: MindMapStarterTemplate[] = [
+  {
+    id: 'blank_zero',
+    title: 'خريطة فارغة من الصفر',
+    subtitle: 'لوحة بيضاء كاملة — اكتب اسم خريطتك وأضف موادك وفروعك الفرعية بحرية تامة',
+    category: 'blank',
+    defaultShape: 'sketchbook',
+    defaultScope: 'weekly',
+    defaultPaper: 'cream',
+    defaultMotto: 'خطوة صغيرة كل يوم .. تصنع فرقاً كبيراً',
+    subjects: [],
+  },
+  {
+    id: 'english_unit_master',
+    title: 'تقسيم وحدة اللغة الإنجليزية (نظام مستر رضوان)',
+    subtitle: 'هيكل كامل لأي Unit في الإنجليزي: كلمات، قواعد، مهارات فهم، وترجمة ومقال بفروع فرعية',
+    category: 'english',
+    defaultShape: 'hierarchical_org',
+    defaultScope: 'weekly',
+    defaultPaper: 'english',
+    defaultMotto: 'Practice makes progress — إتقان الإنجليزي بالاستمرار',
+    subjects: [
+      {
+        name: 'Vocabulary & Collocations',
+        emoji: '🇬🇧',
+        colorId: 'teal',
+        items: [
+          {
+            text: 'الكلمات الأساسية والتعبيرات (Key Vocab)',
+            priority: 'high',
+            subItems: ['حفظ المتلازمات اللفظية Collocations', 'حروف الجر الخاصة بكل فعل', 'المترادفات والمضادات Synonyms & Antonyms'],
+          },
+          {
+            text: 'ملاحظات لغوية ومشتقات (Language Notes)',
+            subItems: ['الفرق بين الكلمات المتشابهة', 'Prefixes & Suffixes المشتقات'],
+          },
+        ],
+      },
+      {
+        name: 'Grammar & Structures',
+        emoji: '📐',
+        colorId: 'sky',
+        items: [
+          {
+            text: 'شرح القاعدة الأساسية والأزمنة',
+            priority: 'high',
+            subItems: ['حالات الإثبات والنفي والسؤال', 'الكلمات الدالة والاستخدام الخاص'],
+          },
+          {
+            text: 'تريكات الامتحان والحالات الشاذة',
+            priority: 'quick',
+            subItems: ['حل 30 جملة تطبيقية على القاعدة', 'تجميع الأخطاء المتكررة في كشكول الملاحظات'],
+          },
+        ],
+      },
+      {
+        name: 'Skills & Comprehension',
+        emoji: '📖',
+        colorId: 'emerald',
+        items: [
+          {
+            text: 'قطعة الفهم (Reading Comprehension)',
+            subItems: ['استخراج الأفكار الرئيسية', 'فهم الضمائر والروابط داخل النص'],
+          },
+          {
+            text: 'سؤال القصة / المواقف والتفكير النقدي',
+            subItems: ['مراجعة أهم أحداث الفصل المقرر'],
+          },
+        ],
+      },
+      {
+        name: 'Translation & Essay',
+        emoji: '✒️',
+        colorId: 'violet',
+        items: [
+          {
+            text: 'الترجمة (English ↔ Arabic)',
+            subItems: ['بناء الجملة الصحيحة وتجنب الترجمة الحرفية'],
+          },
+          {
+            text: 'كتابة المقال (Essay Writing)',
+            subItems: ['تجهيز جمل افتتاحية وخاتمة قوية', 'استخدام روابط منطقية مناسبة'],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'exam_night_rescue',
+    title: 'خريطة مراجعة ليلة الامتحان المركزة',
+    subtitle: 'تقسيم ذكي لأهم النقاط، القوانين، التريكات، وحل النماذج الشاملة بدون تشتت',
+    category: 'revision',
+    defaultShape: 'timeline_roadmap',
+    defaultScope: 'daily',
+    defaultPaper: 'grid',
+    defaultMotto: 'التركيز في الأهم ثم المهم هو مفتاح الدرجة النهائية',
+    subjects: [
+      {
+        name: 'ثوابت وأساسيات المنهج',
+        emoji: '📌',
+        colorId: 'rose',
+        items: [
+          {
+            text: 'مراجعة التعريفات والمفاهيم الأساسية',
+            priority: 'high',
+            subItems: ['القوانين والعلاقات الرياضية', 'المقارنات الجوهرية بين الأبواب'],
+          },
+          {
+            text: 'قراءة الملخص النهائي السريع',
+            priority: 'quick',
+          },
+        ],
+      },
+      {
+        name: 'أفكار المستويات العليا والتريكات',
+        emoji: '💡',
+        colorId: 'amber',
+        items: [
+          {
+            text: 'مراجعة الأسئلة الصعبة السابقة',
+            priority: 'high',
+            subItems: ['الأفكار التي أخطأت فيها سابقاً', 'تحويلات الوحدات أو صيغ الأسئلة المخادعة'],
+          },
+        ],
+      },
+      {
+        name: 'حل امتحانات شاملة وتوقيت',
+        emoji: '⏱️',
+        colorId: 'emerald',
+        items: [
+          {
+            text: 'حل نموذجين بنظام التوقيت الكامل',
+            priority: 'high',
+            subItems: ['النموذج الأول + تصحيح فوري', 'النموذج الثاني + حصر النواقص'],
+          },
+        ],
+      },
+      {
+        name: 'الهدوء والجاهزية قبل اللجنة',
+        emoji: '🎯',
+        colorId: 'indigo',
+        items: [
+          {
+            text: 'تثبيت الملاحظات الأخيرة قبل النوم',
+            subItems: ['تجهيز الأدوات والراحة الذهنية الكافية'],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'deep_subject_tree',
+    title: 'تفريغ مادة واحدة بعمق (شجرة الأبواب)',
+    subtitle: 'مثالية لتلخيص مادة واحدة بفصولها ودروسها وفروع كل درس في ورقة واحدة للطباعة',
+    category: 'revision',
+    defaultShape: 'bullet_outline',
+    defaultScope: 'monthly',
+    defaultPaper: 'ruled',
+    defaultMotto: 'منظم التفاصيل يمتلك الصورة الكاملة',
+    subjects: [
+      {
+        name: 'الباب / الوحدة الأولى',
+        emoji: '1️⃣',
+        colorId: 'sky',
+        items: [
+          {
+            text: 'الدرس الأول: المفهوم والتأسيس',
+            subItems: ['نقاط الشرح الرئيسية', 'أهم الأمثلة التطبيقية'],
+          },
+          {
+            text: 'الدرس الثاني: التطبيقات والمسائل',
+            subItems: ['قوانين الحل', 'تمارين متنوعة'],
+          },
+        ],
+      },
+      {
+        name: 'الباب / الوحدة الثانية',
+        emoji: '2️⃣',
+        colorId: 'emerald',
+        items: [
+          {
+            text: 'الدرس الأول: الأفكار المحورية',
+            subItems: ['المصطلحات المهمة', 'ملاحظات التميز'],
+          },
+        ],
+      },
+      {
+        name: 'البنك التدريبي والمراجعة',
+        emoji: '📚',
+        colorId: 'orange',
+        items: [
+          {
+            text: 'تجميع أسئلة السنوات السابقة',
+            priority: 'high',
+            subItems: ['أسئلة الاختيار من متعدد', 'الأسئلة المقالية والتفسيرية'],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'weekly_priority_board',
+    title: 'خطة الأسبوع المتوازنة (توزيع المجهود)',
+    subtitle: 'لوحة منظمة لتوزيع مواد الفهم، الحفظ، الواجبات، والامتحانات الدورية طوال الأسبوع',
+    category: 'planning',
+    defaultShape: 'kanban_board',
+    defaultScope: 'weekly',
+    defaultPaper: 'dots',
+    defaultMotto: 'خطة أسبوعية واضحة = مذاكرة هادئة ونتيجة مضمونة',
+    subjects: [
+      {
+        name: 'مواد تحتاج تركيزاً وحلاً',
+        emoji: '🔥',
+        colorId: 'rose',
+        items: [
+          {
+            text: 'حصة مذاكرة مركزة صباحاً',
+            priority: 'high',
+            subItems: ['فهم الشرح دون مقاطعة', 'تطبيق عملي بـ 20 سؤالاً'],
+          },
+        ],
+      },
+      {
+        name: 'اللغات والمراجعة التراكمية',
+        emoji: '🗣️',
+        colorId: 'teal',
+        items: [
+          {
+            text: 'مراجعة الكلمات والقواعد يومياً (30 د)',
+            subItems: ['اللغة الإنجليزية', 'اللغة العربية والأجنبية الثانية'],
+          },
+        ],
+      },
+      {
+        name: 'الواجبات والمنصة الأسبوعية',
+        emoji: '💻',
+        colorId: 'indigo',
+        items: [
+          {
+            text: 'متابعة محاضرات مستر محمد رضوان',
+            priority: 'high',
+            subItems: ['مشاهدة المحاضرة وتدوين الملاحظات', 'تسليم الواجب واجتياز الكويز'],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'cornell_study_map',
+    title: 'خريطة كورنيل للمراجعة والتحليل',
+    subtitle: 'تقسيم علمي للموضوعات والأسئلة الجوهرية والنقاط الصعبة مع عمود الخلاصة النهائية',
+    category: 'planning',
+    defaultShape: 'cornell_grid',
+    defaultScope: 'daily',
+    defaultPaper: 'plain',
+    defaultMotto: 'افهم الفكرة، اختبر نفسك، ثم لخّصها في سطرين',
+    subjects: [
+      {
+        name: 'المفاهيم والمحاور الأساسية',
+        emoji: '🧠',
+        colorId: 'violet',
+        items: [
+          {
+            text: 'النقطة المحورية الأولى',
+            priority: 'high',
+            subItems: ['تعريف مختصر', 'مثال تطبيقي مباشر'],
+          },
+        ],
+      },
+      {
+        name: 'أسئلة اختبر نفسك',
+        emoji: '❓',
+        colorId: 'amber',
+        items: [
+          {
+            text: 'أسئلة علل / ماذا يحدث / استنتج',
+            subItems: ['إجابة نموذجية مختصرة'],
+          },
+        ],
+      },
+    ],
+  },
+];
+
+export function buildDocumentFromTemplate(
+  template: MindMapStarterTemplate,
+  studentName: string,
+  customTitle?: string
+): MindMapDocument {
+  return {
+    id: createSafeId('mm'),
+    title: customTitle?.trim() || template.title,
+    studentName: studentName || 'طالب المنصة',
+    scope: template.defaultScope,
+    trackId: 'science_bio',
+    shape: template.defaultShape,
+    fontId: 'cairo_jakarta',
+    paper: template.defaultPaper,
+    motto: template.defaultMotto,
+    showCheckboxesInPrint: true,
+    printColorMode: 'color',
+    subjects: template.subjects.map((sub) => ({
+      id: createSafeId('subj'),
+      name: sub.name,
+      emoji: sub.emoji,
+      colorId: sub.colorId,
+      items: sub.items.map((br) => ({
+        id: createSafeId('item'),
+        text: br.text,
+        completed: false,
+        priority: br.priority || 'normal',
+        subItems: (br.subItems || []).map((st) => ({
+          id: createSafeId('sub'),
+          text: st,
+          completed: false,
+        })),
+      })),
+    })),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export interface MindMapFontOption {
   id: string;
   label: string;
   category: 'handwritten' | 'formal';
   cssStack: string;
+  canvasFontFamily: string;
   sampleAr: string;
   sampleEn: string;
 }
@@ -258,6 +642,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'خط يد مرسوم (قلم كراسة)',
     category: 'handwritten',
     cssStack: "'Marhey', 'Caveat', cursive, sans-serif",
+    canvasFontFamily: "Marhey, Caveat, Cairo, sans-serif",
     sampleAr: 'خطتي للمذاكرة',
     sampleEn: 'Study Plan',
   },
@@ -266,6 +651,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'خط رقعة يدوي وقلم جاف',
     category: 'handwritten',
     cssStack: "'Aref Ruqaa', 'Patrick Hand', cursive, serif",
+    canvasFontFamily: "'Aref Ruqaa', 'Patrick Hand', Cairo, serif",
     sampleAr: 'بالقلم والورقة',
     sampleEn: 'Hand Notes',
   },
@@ -274,6 +660,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'كوفي هندسي + رسم معماري',
     category: 'handwritten',
     cssStack: "'Reem Kufi', 'Architects Daughter', cursive, sans-serif",
+    canvasFontFamily: "'Reem Kufi', 'Architects Daughter', Cairo, sans-serif",
     sampleAr: 'خريطة منظمة',
     sampleEn: 'Sketch Map',
   },
@@ -282,6 +669,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'خط كمبيوتر حديث وواضح',
     category: 'formal',
     cssStack: "'Cairo', 'Plus Jakarta Sans', sans-serif",
+    canvasFontFamily: "Cairo, 'Plus Jakarta Sans', sans-serif",
     sampleAr: 'تنسيق رقمي أنيق',
     sampleEn: 'Modern Sans',
   },
@@ -290,6 +678,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'كمبيوتر متناسق للطباعة',
     category: 'formal',
     cssStack: "'Tajawal', 'Outfit', sans-serif",
+    canvasFontFamily: "Tajawal, Outfit, sans-serif",
     sampleAr: 'منصة مستر محمد رضوان',
     sampleEn: 'Easy English',
   },
@@ -298,6 +687,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'خط أكاديمي كلاسيكي (أدبي)',
     category: 'formal',
     cssStack: "'Amiri', 'Lora', serif",
+    canvasFontFamily: "Amiri, Lora, serif",
     sampleAr: 'مراجعة شاملة',
     sampleEn: 'Classic Print',
   },
@@ -306,6 +696,7 @@ export const MIND_MAP_FONTS: MindMapFontOption[] = [
     label: 'خط تقني دقيق (جداول ومسائل)',
     category: 'formal',
     cssStack: "'IBM Plex Sans Arabic', 'JetBrains Mono', monospace",
+    canvasFontFamily: "'IBM Plex Sans Arabic', 'JetBrains Mono', monospace",
     sampleAr: 'أهداف محددة',
     sampleEn: 'Unit 01 - Grammar',
   },

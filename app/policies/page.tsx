@@ -6,6 +6,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import FormalTermsDocument from '@/components/FormalTermsDocument';
 import { PLATFORM_POLICIES_DATA, PLATFORM_TERMS_VERSION } from '@/lib/policiesData';
+import { secureRandomInt } from '@/lib/cryptoRandom';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -89,7 +90,7 @@ export default function PoliciesPage() {
       hour: '2-digit',
       minute: '2-digit',
     });
-    const code = 'RADWAN-TERMS-' + Math.floor(100000 + Math.random() * 900000);
+    const code = 'RADWAN-TERMS-' + secureRandomInt(100000, 999999);
     setSignedTimestamp(formatted);
     setCertificateCode(code);
     setIsSigned(true);

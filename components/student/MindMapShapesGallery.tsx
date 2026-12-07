@@ -54,6 +54,53 @@ export const MIND_MAP_SHAPE_ITEMS: ShapeShowcaseItem[] = [
     ),
   },
   {
+    id: 'hierarchical_org',
+    title: 'الشجرة الهرمية المتفرعة (من أعلى لأسفل)',
+    subtitle: 'عنوان الخريطة في القمة يتفرع بخطوط هندسية منتظمة إلى المواد وفروعها الفرعية',
+    renderPreview: () => (
+      <svg viewBox="0 0 220 120" className="w-full h-28">
+        <rect x="6" y="6" width="208" height="108" rx="10" fill="#f8fafc" stroke="#e2e8f0" />
+        <rect x="74" y="14" width="72" height="22" rx="6" fill="#0f172a" stroke="#10b981" strokeWidth="1.5" />
+        <text x="110" y="28" textAnchor="middle" fill="#ffffff" fontSize="8" fontWeight="bold">الموضوع الرئيسي</text>
+        <line x1="110" y1="36" x2="110" y2="48" stroke="#64748b" strokeWidth="2" />
+        <line x1="40" y1="48" x2="180" y2="48" stroke="#64748b" strokeWidth="2" />
+        <line x1="40" y1="48" x2="40" y2="58" stroke="#0284c7" strokeWidth="2" />
+        <line x1="110" y1="48" x2="110" y2="58" stroke="#059669" strokeWidth="2" />
+        <line x1="180" y1="48" x2="180" y2="58" stroke="#ea580c" strokeWidth="2" />
+        <rect x="16" y="58" width="48" height="46" rx="6" fill="#ffffff" stroke="#0284c7" strokeWidth="1.5" />
+        <rect x="16" y="58" width="48" height="14" rx="5" fill="#0284c7" />
+        <rect x="86" y="58" width="48" height="46" rx="6" fill="#ffffff" stroke="#059669" strokeWidth="1.5" />
+        <rect x="86" y="58" width="48" height="14" rx="5" fill="#059669" />
+        <rect x="156" y="58" width="48" height="46" rx="6" fill="#ffffff" stroke="#ea580c" strokeWidth="1.5" />
+        <rect x="156" y="58" width="48" height="14" rx="5" fill="#ea580c" />
+        <line x1="24" y1="82" x2="54" y2="82" stroke="#94a3b8" strokeWidth="2" />
+        <line x1="30" y1="91" x2="54" y2="91" stroke="#cbd5e1" strokeWidth="1.5" />
+      </svg>
+    ),
+  },
+  {
+    id: 'radial_orbit',
+    title: 'المدار الدائري المتوازن',
+    subtitle: 'حلقات مدارية تحيط بهدفك الأساسي لترى كل المواد حول محور واحد متكامل',
+    renderPreview: () => (
+      <svg viewBox="0 0 220 120" className="w-full h-28">
+        <rect x="6" y="6" width="208" height="108" rx="12" fill="#f8fafc" stroke="#e2e8f0" />
+        <circle cx="110" cy="60" r="46" fill="none" stroke="#cbd5e1" strokeWidth="1.2" strokeDasharray="4 3" />
+        <circle cx="110" cy="60" r="31" fill="none" stroke="#94a3b8" strokeWidth="1.2" strokeDasharray="3 3" />
+        <line x1="110" y1="60" x2="46" y2="30" stroke="#0284c7" strokeWidth="2" />
+        <line x1="110" y1="60" x2="174" y2="30" stroke="#7c3aed" strokeWidth="2" />
+        <line x1="110" y1="60" x2="46" y2="90" stroke="#059669" strokeWidth="2" />
+        <line x1="110" y1="60" x2="174" y2="90" stroke="#ea580c" strokeWidth="2" />
+        <rect x="18" y="18" width="42" height="20" rx="10" fill="#0284c7" />
+        <rect x="160" y="18" width="42" height="20" rx="10" fill="#7c3aed" />
+        <rect x="18" y="82" width="42" height="20" rx="10" fill="#059669" />
+        <rect x="160" y="82" width="42" height="20" rx="10" fill="#ea580c" />
+        <circle cx="110" cy="60" r="18" fill="#0f172a" stroke="#10b981" strokeWidth="2.5" />
+        <text x="110" y="63" textAnchor="middle" fill="#ffffff" fontSize="8.5" fontWeight="bold">الهدف</text>
+      </svg>
+    ),
+  },
+  {
     id: 'organic_clouds',
     title: 'السحابات التفاعلية الملونة',
     subtitle: 'عقد سحابية بألوان زاهية وفروع ناعمة للمراجعة البصرية السريعة',
@@ -137,6 +184,41 @@ export const MIND_MAP_SHAPE_ITEMS: ShapeShowcaseItem[] = [
       </svg>
     ),
   },
+  {
+    id: 'cornell_grid',
+    title: 'شبكة كورنيل للدراسة والملخص',
+    subtitle: 'تقسيم علمي يجمع بطاقات المواد مع عمود الملاحظات والملخص النهائي بجانب الخريطة',
+    renderPreview: () => (
+      <svg viewBox="0 0 220 120" className="w-full h-28">
+        <rect x="6" y="6" width="208" height="108" rx="8" fill="#ffffff" stroke="#cbd5e1" />
+        <rect x="14" y="14" width="192" height="18" rx="5" fill="#0f172a" />
+        <rect x="14" y="38" width="126" height="68" rx="6" fill="#f8fafc" stroke="#cbd5e1" />
+        <rect x="20" y="44" width="54" height="26" rx="4" fill="#e0f2fe" stroke="#0284c7" />
+        <rect x="80" y="44" width="54" height="26" rx="4" fill="#d1fae5" stroke="#059669" />
+        <rect x="20" y="75" width="114" height="25" rx="4" fill="#ffedd5" stroke="#ea580c" />
+        <rect x="146" y="38" width="60" height="68" rx="6" fill="#fefce8" stroke="#d97706" strokeDasharray="3 2" />
+        <line x1="154" y1="52" x2="198" y2="52" stroke="#b45309" strokeWidth="2" />
+        <line x1="154" y1="64" x2="192" y2="64" stroke="#d97706" strokeWidth="1.5" />
+      </svg>
+    ),
+  },
+  {
+    id: 'bullet_outline',
+    title: 'المخطط التفصيلي متعدد المستويات',
+    subtitle: 'تنسيق وثائقي متسلسل للفروع والفروع الفرعية — مثالي للطباعة والتفريغ العميق',
+    renderPreview: () => (
+      <svg viewBox="0 0 220 120" className="w-full h-28">
+        <rect x="6" y="6" width="208" height="108" rx="8" fill="#ffffff" stroke="#cbd5e1" />
+        <rect x="16" y="14" width="188" height="16" rx="4" fill="#0f172a" />
+        <rect x="16" y="36" width="188" height="32" rx="5" fill="#f8fafc" stroke="#0284c7" strokeWidth="1.2" />
+        <line x1="188" y1="46" x2="120" y2="46" stroke="#0284c7" strokeWidth="2.5" />
+        <line x1="176" y1="56" x2="96" y2="56" stroke="#64748b" strokeWidth="1.8" />
+        <rect x="16" y="74" width="188" height="32" rx="5" fill="#f8fafc" stroke="#059669" strokeWidth="1.2" />
+        <line x1="188" y1="84" x2="132" y2="84" stroke="#059669" strokeWidth="2.5" />
+        <line x1="176" y1="94" x2="104" y2="94" stroke="#64748b" strokeWidth="1.8" />
+      </svg>
+    ),
+  },
 ];
 
 interface MindMapShapesGalleryProps {
@@ -159,14 +241,14 @@ export default function MindMapShapesGallery({
       className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto"
       dir="rtl"
     >
-      <div className="w-full max-w-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
           <div>
             <h3 className="text-xl font-black text-slate-900 dark:text-white">
-              أشكال الخرائط الذهنية الجاهزة للتصميم
+              أشكال الخرائط الذهنية المتقدمة ({MIND_MAP_SHAPE_ITEMS.length} تصميمات)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              اختر الشكل الهندسي الذي يناسب أسلوب مذاكرتك — يمكنك التبديل بينها في أي لحظة دون فقدان بياناتك
+              اختر التخطيط الهندسي الأنسب لك — يمكنك التبديل بينها في أي لحظة دون فقدان أي مادة أو فرع
             </p>
           </div>
           <button
@@ -178,7 +260,7 @@ export default function MindMapShapesGallery({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {MIND_MAP_SHAPE_ITEMS.map((item) => {
             const isSelected = activeShape === item.id;
             return (
@@ -189,7 +271,7 @@ export default function MindMapShapesGallery({
                   onSelectShape(item.id);
                   onClose();
                 }}
-                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-3 ${
+                className={`text-right p-3.5 rounded-2xl border-2 transition-all space-y-2.5 flex flex-col justify-between ${
                   isSelected
                     ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20'
                     : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50/50 dark:bg-slate-950/30'
@@ -198,7 +280,7 @@ export default function MindMapShapesGallery({
                 <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800">
                   {item.renderPreview()}
                 </div>
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start justify-between gap-2 w-full">
                   <div>
                     <h4 className="text-sm font-black text-slate-900 dark:text-white">
                       {item.title}

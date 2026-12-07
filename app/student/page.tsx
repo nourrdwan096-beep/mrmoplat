@@ -407,11 +407,24 @@ export default function StudentDashboardPage() {
   const primaryMindMap = savedMaps.length > 0 ? savedMaps[0] : null;
   const mindMapSubjectsCount = primaryMindMap ? primaryMindMap.subjects.length : 0;
   const mindMapTotalItems = primaryMindMap
-    ? primaryMindMap.subjects.reduce((acc, s) => acc + s.items.length, 0)
+    ? primaryMindMap.subjects.reduce(
+        (acc, s) =>
+          acc +
+          s.items.reduce((sum, it) => sum + 1 + (it.subItems?.length || 0), 0),
+        0
+      )
     : 0;
   const mindMapDoneItems = primaryMindMap
     ? primaryMindMap.subjects.reduce(
-        (acc, s) => acc + s.items.filter((i) => i.completed).length,
+        (acc, s) =>
+          acc +
+          s.items.reduce(
+            (sum, it) =>
+              sum +
+              (it.completed ? 1 : 0) +
+              (it.subItems?.filter((sub) => sub.completed).length || 0),
+            0
+          ),
         0
       )
     : 0;

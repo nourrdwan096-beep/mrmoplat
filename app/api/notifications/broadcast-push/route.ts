@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireStaffSession, verifySameOriginRequest } from '@/lib/serverAuth';
 import { sendPushToFilteredStudents, sendPushToUsers } from '@/lib/webPushServer';
+import { isValidUuid } from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -42,7 +43,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, ...result });
     }
 
-    if (recipientStudentId && typeof recipientStudentId === 'string') {
+    if (recipientStudentId !== undefined && recipientStudentId !== null && recipientStudentId !== '') {
+      if (typeof recipientStudentId !== 'string' || !isValidUuid(recipientStudentId)) {
+        return NextResponse.json({ success: false, error: 'معرف الطالب غير صالح' }, { status: 400 });
+      }
       const result = await sendPushToUsers([recipientStudentId], {
         title: `📩 ${cleanTitle}`,
         body: cleanBody,
