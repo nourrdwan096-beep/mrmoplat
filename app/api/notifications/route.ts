@@ -7,6 +7,7 @@ import {
   type VerifiedServerSession,
 } from '@/lib/serverAuth';
 import { canAccessCourse } from '@/lib/assistantPermissions';
+import { checkAndConsumeRateLimit, isValidUuid } from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -141,6 +142,20 @@ export async function GET(req: NextRequest) {
     const session = await getServerSession();
     if (!session) {
       return NextResponse.json({ success: false, error: 'Unauthorized', notifications: [], unreadCount: 0, readIds: [] }, { status: 401 });
+    }
+
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'notifications_get',
+      identifier: session.id,
+      maxAttempts: 120,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'Too many notification requests', notifications: [], unreadCount: 0, readIds: [] },
+        { status: 429 }
+      );
     }
 
     const { searchParams } = new URL(req.url);
@@ -730,7 +745,7 @@ export async function GET(req: NextRequest) {
           .order('created_at', { ascending: false })
           .limit(30);
 
-        if (userId) {
+        if (userId && isValidUuid(userId)) {
           tQuery = tQuery.or(`assigned_to_assistant_id.eq.${userId},assigned_to_assistant_id.is.null`);
         }
 
@@ -888,6 +903,17 @@ export async function POST(req: NextRequest) {
     const session = await getServerSession();
     if (!session) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const postRl = await checkAndConsumeRateLimit({
+      scope: 'notifications_post',
+      identifier: session.id,
+      maxAttempts: 60,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!postRl.allowed) {
+      return NextResponse.json({ success: false, error: 'Too many requests' }, { status: 429 });
     }
 
     const body = await req.json();

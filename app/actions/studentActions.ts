@@ -41,30 +41,47 @@ export async function verifyMasterKeyAction(secretKey: string) {
     return { success: false, message: 'غير مصرح. يرجى تسجيل الدخول كمعلم أو مساعد.' };
   }
   const ip = await getClientIpAddress();
-  const rl = await checkAndConsumeRateLimit({
-    scope: 'master_key',
-    identifier: `${session.id}:${ip}`,
-    maxAttempts: 8,
-    windowMs: 15 * 60 * 1000,
-    blockDurationMs: 15 * 60 * 1000,
-    persistToAudit: true,
-    alertOnBlock: true,
-    alertTitle: 'محاولات متكررة فاشلة لإدخال كلمة السر الرئيسية',
-    actorId: session.id,
-    actorName: session.fullName,
-    actorRole: session.role,
-  });
-  if (!rl.allowed) {
+  const [userRl, ipRl] = await Promise.all([
+    checkAndConsumeRateLimit({
+      scope: 'master_key_user',
+      identifier: session.id,
+      maxAttempts: 8,
+      windowMs: 15 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+      persistToAudit: true,
+      alertOnBlock: true,
+      alertTitle: 'محاولات متكررة فاشلة لإدخال كلمة السر الرئيسية',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+    }),
+    checkAndConsumeRateLimit({
+      scope: 'master_key_ip',
+      identifier: ip,
+      maxAttempts: 16,
+      windowMs: 15 * 60 * 1000,
+      blockDurationMs: 15 * 60 * 1000,
+      persistToAudit: false,
+      alertOnBlock: true,
+      alertTitle: 'محاولات فاشلة متكررة لمفتاح الإدارة من نفس الشبكة',
+      actorId: session.id,
+      actorName: session.fullName,
+      actorRole: session.role,
+    }),
+  ]);
+  if (!userRl.allowed || !ipRl.allowed) {
+    const waitSec = Math.max(userRl.retryAfterSeconds, ipRl.retryAfterSeconds, 60);
     return {
       success: false,
-      message: `تم إيقاف التحقق مؤقتاً بعد عدة محاولات خاطئة. يرجى المحاولة بعد ${rl.retryAfterSeconds} ثانية.`,
+      message: `تم إيقاف التحقق مؤقتاً بعد عدة محاولات خاطئة. يرجى المحاولة بعد ${waitSec} ثانية.`,
     };
   }
   const isValid = await verifyMasterKeyServer(secretKey);
   if (!isValid) {
     return { success: false, message: 'كلمة السر الرئيسية غير صحيحة! يرجى إدخال المفتاح السري المعتمد.' };
   }
-  resetRateLimitBucket('master_key', `${session.id}:${ip}`);
+  resetRateLimitBucket('master_key_user', session.id);
+  resetRateLimitBucket('master_key_ip', ip);
   if (session.isTeacher) {
     await setMasterUnlockCookie();
   }
@@ -148,12 +165,34 @@ export async function checkDeviceStatusAction(
   _studentId?: string
 ) {
   try {
-    const cleanFp = (deviceFingerprint || '').trim();
+    const ip = await getClientIpAddress();
+    const devRl = await checkAndConsumeRateLimit({
+      scope: 'device_status_ip',
+      identifier: ip,
+      maxAttempts: 60,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!devRl.allowed) {
+      return {
+        isBanned: false,
+        isRegistered: false,
+        canRegisterNew: false,
+        blockReason: null,
+        hasApprovedAccounts: false,
+        approvedAccounts: [],
+        pendingAccount: null,
+        student: null,
+        siblingAccounts: [],
+      };
+    }
 
-    // Consolidate all fingerprint candidates into a unique array, strictly filtering out legacy generic screen dimensions
+    const cleanFp = (deviceFingerprint || '').trim().slice(0, 128);
+
+    // Consolidate all fingerprint candidates into a unique bounded array, strictly filtering out legacy generic screen dimensions
+    const boundedCandidates = Array.isArray(candidateFingerprints) ? candidateFingerprints.slice(0, 10) : [];
     const allFps = Array.from(
-      new Set([cleanFp, ...(Array.isArray(candidateFingerprints) ? candidateFingerprints : [])]
-        .map(f => (f || '').trim())
+      new Set([cleanFp, ...boundedCandidates]
+        .map(f => (typeof f === 'string' ? f.trim().slice(0, 128) : ''))
         .filter(f => Boolean(f) && !/^DEV-(MOBILE|DESKTOP|TABLET)-(ANDROID|WINDOWS|IOS|LINUX|OTHER)-\d+X\d+/i.test(f))
       )
     );
@@ -920,6 +959,17 @@ export async function checkStudentContactAction(
   deviceFingerprint?: string
 ) {
   try {
+    const ip = await getClientIpAddress();
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'check_contact_ip',
+      identifier: ip,
+      maxAttempts: 30,
+      windowMs: 10 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return { exists: false };
+    }
+
     const cleanPhone = phone?.trim() ? cleanEgyptianPhone(phone) : '';
     const cleanEmail = email?.trim() ? normalizeEasternArabicDigits(email).trim().toLowerCase() : '';
     const cleanFp = deviceFingerprint?.trim();
@@ -1974,6 +2024,8 @@ export async function loginAction(
         role: 'teacher' as const,
         status: 'active' as const,
       };
+      resetRateLimitBucket('login_ip', ip);
+      resetRateLimitBucket('login_ident', identKey);
       await setServerSessionCookie({
         id: teacherUser.id,
         role: 'teacher',
@@ -2098,20 +2150,33 @@ export async function verifyOtpAction(studentId: string, otp: string) {
     }
 
     const ip = await getClientIpAddress();
-    const rl = await checkAndConsumeRateLimit({
-      scope: 'otp_verify',
-      identifier: `${studentId}:${ip}`,
-      maxAttempts: 5,
-      windowMs: 15 * 60 * 1000,
-      blockDurationMs: 15 * 60 * 1000,
-      persistToAudit: true,
-      alertOnBlock: true,
-      alertTitle: 'محاولة تخمين كود التفعيل (OTP) لحساب طالب',
-      actorId: studentId,
-    });
+    const [studentRl, ipRl] = await Promise.all([
+      checkAndConsumeRateLimit({
+        scope: 'otp_verify_student',
+        identifier: studentId,
+        maxAttempts: 5,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: true,
+        alertOnBlock: true,
+        alertTitle: 'محاولة تخمين كود التفعيل (OTP) لحساب طالب (مغلقة على مستوى الحساب)',
+        actorId: studentId,
+      }),
+      checkAndConsumeRateLimit({
+        scope: 'otp_verify_ip',
+        identifier: ip,
+        maxAttempts: 15,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: false,
+        alertOnBlock: true,
+        alertTitle: 'محاولات متكررة لتخمين OTP من عنوان شبكة واحد',
+        actorId: studentId,
+      }),
+    ]);
 
-    if (!rl.allowed) {
-      // Expire the active OTP upon brute-force lockout so a 4-digit code can never be guessed repeatedly
+    if (!studentRl.allowed || !ipRl.allowed) {
+      // Expire the active OTP upon brute-force lockout so rotating VPN IPs cannot guess a 4-digit code repeatedly
       try {
         await supabaseAdmin
           .from('profiles')
@@ -2139,7 +2204,8 @@ export async function verifyOtpAction(studentId: string, otp: string) {
 
     const cleanOtp = normalizeEasternArabicDigits(otp || '').trim();
     if (user.whatsapp_otp && cleanOtp && user.whatsapp_otp === cleanOtp) {
-      resetRateLimitBucket('otp_verify', `${studentId}:${ip}`);
+      resetRateLimitBucket('otp_verify_student', studentId);
+      resetRateLimitBucket('otp_verify_ip', ip);
       // Mark as verified and clear OTP secret so it cannot be reused
       await supabaseAdmin
         .from('profiles')
@@ -3193,20 +3259,34 @@ export async function requestOrCheckPasswordResetAction(params: {
     }
 
     const ip = await getClientIpAddress();
-    const rl = await checkAndConsumeRateLimit({
-      scope: 'pwd_reset_req',
-      identifier: `${ip}:${rawId.toLowerCase().slice(0, 48)}`,
-      maxAttempts: 12,
-      windowMs: 15 * 60 * 1000,
-      blockDurationMs: 15 * 60 * 1000,
-      persistToAudit: true,
-      alertOnBlock: true,
-      alertTitle: 'محاولات متكررة على بوابة استعادة كلمة المرور',
-    });
-    if (!rl.allowed) {
+    const cleanTargetKey = normalizeEasternArabicDigits(rawId).toLowerCase().slice(0, 64);
+    const [targetRl, ipRl] = await Promise.all([
+      checkAndConsumeRateLimit({
+        scope: 'pwd_reset_req_target',
+        identifier: cleanTargetKey,
+        maxAttempts: 12,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: true,
+        alertOnBlock: true,
+        alertTitle: 'محاولات متكررة على بوابة استعادة كلمة المرور لحساب محدد',
+      }),
+      checkAndConsumeRateLimit({
+        scope: 'pwd_reset_req_ip',
+        identifier: ip,
+        maxAttempts: 20,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: false,
+        alertOnBlock: true,
+        alertTitle: 'نشاط متكرر على بوابة استعادة كلمة المرور من عنوان شبكة واحد',
+      }),
+    ]);
+    if (!targetRl.allowed || !ipRl.allowed) {
+      const waitSec = Math.max(targetRl.retryAfterSeconds, ipRl.retryAfterSeconds, 60);
       return {
         success: false,
-        message: `تم تأمين الطلبات مؤقتاً بعد عدة محاولات. يرجى الانتظار ${rl.retryAfterSeconds} ثانية.`,
+        message: `تم تأمين الطلبات مؤقتاً بعد عدة محاولات. يرجى الانتظار ${waitSec} ثانية.`,
       };
     }
 
@@ -3442,20 +3522,34 @@ export async function completeStudentPasswordResetAction(params: {
     const cleanFp = (params.deviceFingerprint || '').trim();
 
     const ip = await getClientIpAddress();
-    const resetRl = await checkAndConsumeRateLimit({
-      scope: 'pwd_reset_complete',
-      identifier: `${ip}:${rawId.toLowerCase().slice(0, 48)}`,
-      maxAttempts: 8,
-      windowMs: 15 * 60 * 1000,
-      blockDurationMs: 15 * 60 * 1000,
-      persistToAudit: true,
-      alertOnBlock: true,
-      alertTitle: 'محاولات متكررة لإتمام استعادة كلمة المرور',
-    });
-    if (!resetRl.allowed) {
+    const cleanTargetKey = normalizeEasternArabicDigits(rawId).toLowerCase().slice(0, 64);
+    const [targetResetRl, ipResetRl] = await Promise.all([
+      checkAndConsumeRateLimit({
+        scope: 'pwd_reset_complete_target',
+        identifier: cleanTargetKey,
+        maxAttempts: 8,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: true,
+        alertOnBlock: true,
+        alertTitle: 'محاولات متكررة لإتمام استعادة كلمة المرور لحساب محدد',
+      }),
+      checkAndConsumeRateLimit({
+        scope: 'pwd_reset_complete_ip',
+        identifier: ip,
+        maxAttempts: 16,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: false,
+        alertOnBlock: true,
+        alertTitle: 'محاولات متكررة لإتمام استعادة كلمة المرور من عنوان شبكة واحد',
+      }),
+    ]);
+    if (!targetResetRl.allowed || !ipResetRl.allowed) {
+      const waitSec = Math.max(targetResetRl.retryAfterSeconds, ipResetRl.retryAfterSeconds, 60);
       return {
         success: false,
-        message: `تم إيقاف المحاولات مؤقتاً للأمان. يرجى الانتظار ${resetRl.retryAfterSeconds} ثانية.`,
+        message: `تم إيقاف المحاولات مؤقتاً للأمان. يرجى الانتظار ${waitSec} ثانية.`,
       };
     }
 

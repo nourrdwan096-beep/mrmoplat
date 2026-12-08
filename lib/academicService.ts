@@ -303,7 +303,8 @@ function sanitizeForLocalStorage<T>(key: string, val: T): T {
         }
         if (cleanItem.pdfAttachmentUrl && typeof cleanItem.pdfAttachmentUrl === 'string') {
           if (cleanItem.pdfAttachmentUrl.startsWith('data:') && cleanItem.pdfAttachmentUrl.length > 500) {
-            const vaultId = `item_pdf_${cleanItem.id || Math.random().toString(36).substring(2, 9)}`;
+            const fallbackRand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().slice(0, 8) : String(Date.now());
+            const vaultId = `item_pdf_${cleanItem.id || fallbackRand}`;
             // Offload to IndexedDB in background
             saveVaultItem(vaultId, cleanItem.pdfAttachmentUrl).catch(() => {});
             cleanItem.pdfAttachmentUrl = `idb://${vaultId}`;
@@ -324,7 +325,8 @@ function sanitizeForLocalStorage<T>(key: string, val: T): T {
           !cleanCourse.coverImage.startsWith('data:image/svg+xml') && 
           cleanCourse.coverImage.length > 200000
         ) {
-          const vaultId = `course_img_${cleanCourse.id || Math.random().toString(36).substring(2, 9)}`;
+          const fallbackRand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().slice(0, 8) : String(Date.now());
+          const vaultId = `course_img_${cleanCourse.id || fallbackRand}`;
           saveVaultItem(vaultId, cleanCourse.coverImage).catch(() => {});
           cleanCourse.coverImage = `idb://${vaultId}`;
         }

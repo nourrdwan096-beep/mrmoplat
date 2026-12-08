@@ -91,15 +91,20 @@ export async function createTeacherNoteAction(payload: {
     const teacherUuid = await resolveTeacherProfileUuid(teacher.id);
     const nowIso = new Date().toISOString();
 
+    const cleanContent = sanitizePlainText(payload.content || '', 4000);
+    const safeItemType = ['schedule', 'note', 'lecture'].includes(payload.itemType) ? payload.itemType : 'note';
+    const safePriority = ['low', 'normal', 'high', 'urgent'].includes(payload.priority) ? payload.priority : 'normal';
+    const safeScheduled = typeof payload.scheduledDatetime === 'string' ? payload.scheduledDatetime.trim().slice(0, 64) : undefined;
+
     const { error } = await supabaseAdmin.from('teacher_schedules_and_notes').insert([
       {
         id: noteId,
         teacher_id: teacherUuid,
         title: cleanTitle,
-        content: sanitizePlainText(payload.content || '', 4000) || null,
-        item_type: ['schedule', 'note', 'lecture'].includes(payload.itemType) ? payload.itemType : 'note',
-        scheduled_datetime: payload.scheduledDatetime || null,
-        priority: ['low', 'normal', 'high', 'urgent'].includes(payload.priority) ? payload.priority : 'normal',
+        content: cleanContent || null,
+        item_type: safeItemType,
+        scheduled_datetime: safeScheduled || null,
+        priority: safePriority,
         is_completed: false,
         created_at: nowIso,
       },
@@ -114,10 +119,10 @@ export async function createTeacherNoteAction(payload: {
       note: {
         id: noteId,
         title: cleanTitle,
-        content: payload.content,
-        itemType: payload.itemType,
-        scheduledDatetime: payload.scheduledDatetime,
-        priority: payload.priority,
+        content: cleanContent || undefined,
+        itemType: safeItemType as 'schedule' | 'note' | 'lecture',
+        scheduledDatetime: safeScheduled,
+        priority: safePriority as 'low' | 'normal' | 'high' | 'urgent',
         isCompleted: false,
         createdAt: nowIso,
       },

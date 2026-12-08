@@ -53,6 +53,7 @@ const nextConfig: NextConfig = {
               "media-src 'self' blob: https:",
               "object-src 'none'",
               "base-uri 'self'",
+              "form-action 'self'",
             ].join('; '),
           },
         ],

@@ -284,12 +284,8 @@ export function verifySameOriginRequest(req: NextRequest): boolean {
   }
 
   // If both Origin and Referer are absent on cookie-authenticated mutations,
-  // only allow same-origin / same-site fetch metadata or explicit X-Requested-With header.
+  // only allow verified same-origin / same-site fetch metadata (do not trust custom header alone when cookies exist).
   if (fetchSite === 'same-origin' || fetchSite === 'same-site') {
-    return true;
-  }
-  const xrw = (req.headers.get('x-requested-with') || '').trim();
-  if (xrw === 'XMLHttpRequest') {
     return true;
   }
   const hasSessionCookie = req.cookies.getAll(SESSION_COOKIE_NAME).some((c) => Boolean(c.value));

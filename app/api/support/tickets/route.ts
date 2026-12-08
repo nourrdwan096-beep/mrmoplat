@@ -203,6 +203,17 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized', tickets: [] }, { status: 401 });
     }
 
+    const getRl = await checkAndConsumeRateLimit({
+      scope: 'support_tickets_get',
+      identifier: session.id,
+      maxAttempts: 60,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!getRl.allowed) {
+      return NextResponse.json({ success: false, error: 'Too many requests', tickets: [] }, { status: 429 });
+    }
+
     const { searchParams } = new URL(req.url);
     const studentId = searchParams.get('studentId') || searchParams.get('student_id');
     const status = searchParams.get('status');
@@ -261,6 +272,9 @@ export async function GET(req: NextRequest) {
     }
 
     if (session.role === 'assistant') {
+      if (!isValidUuid(session.id)) {
+        return NextResponse.json({ success: false, error: 'Invalid session', tickets: [] }, { status: 403 });
+      }
       query = query.or(`assigned_to_assistant_id.eq.${session.id},assigned_to_assistant_id.is.null`);
     }
 
@@ -472,7 +486,7 @@ export async function POST(req: NextRequest) {
           body: pushBody,
           url: `/teacher/support?ticketId=${newTicketId}`,
           tag: `support_ticket_${newTicketId}`,
-          requireInteraction: priority === 'urgent' || priority === 'high',
+          requireInteraction: finalPriority === 'urgent' || finalPriority === 'high',
         }),
         sendPushToStaff(
           {
@@ -480,7 +494,7 @@ export async function POST(req: NextRequest) {
             body: pushBody,
             url: `/assistant/support?ticketId=${newTicketId}`,
             tag: `support_ticket_${newTicketId}`,
-            requireInteraction: priority === 'urgent' || priority === 'high',
+            requireInteraction: finalPriority === 'urgent' || finalPriority === 'high',
           },
           {
             includeTeacher: false,

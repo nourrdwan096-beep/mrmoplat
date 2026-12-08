@@ -14,6 +14,7 @@ import { signDocumentAccessToken } from '@/lib/sessionCrypto';
 import { deobfuscateVideoIdentifier, extractCleanVideoId } from '@/lib/videoService';
 import {
   checkAndConsumeRateLimit,
+  isSafeHttpOrRelativeUrl,
   isValidUuid,
   pickAllowedFields,
   recordSecurityAlert,
@@ -730,7 +731,7 @@ export async function saveCourseServer(course: any): Promise<any> {
   if (!staff) {
     throw new Error('غير مصرح بتعديل الكورسات');
   }
-  const courseId = course.id && course.id.length === 36 ? course.id : crypto.randomUUID();
+  const courseId = course.id && isValidUuid(course.id) ? course.id : crypto.randomUUID();
   if (!staff.isTeacher && !canAssistantAccessCoursePerm(staff, courseId, 'canEditCourseSettings')) {
     throw new Error('غير مصرح للمساعد بتعديل إعدادات هذا الكورس');
   }
@@ -748,14 +749,19 @@ export async function saveCourseServer(course: any): Promise<any> {
   const rawDesc = (course.description || '').replace(/\n\n<!--meta:[\s\S]*?-->$/, '');
   const storedDescription = `${rawDesc}\n\n<!--meta:${JSON.stringify(meta)}-->`;
 
+  const safeCover =
+    course.coverImage &&
+    !String(course.coverImage).startsWith('idb://') &&
+    isSafeHttpOrRelativeUrl(course.coverImage, { allowRelative: true, allowHttp: true, allowDataImage: true })
+      ? String(course.coverImage).trim()
+      : 'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=800&auto=format&fit=crop&q=80';
+
   const payload = {
     id: courseId,
     title: course.title,
     slug: course.slug || course.title.toLowerCase().replace(/\s+/g, '-'),
     description: storedDescription,
-    cover_image_url: (course.coverImage && !course.coverImage.startsWith('idb://'))
-      ? course.coverImage
-      : 'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=800&auto=format&fit=crop&q=80',
+    cover_image_url: safeCover,
     price: Number(course.price) || 0,
     is_free: Boolean(course.isFree || Number(course.price) === 0),
     stage: course.stage === 'middle' ? 'middle' : 'high',

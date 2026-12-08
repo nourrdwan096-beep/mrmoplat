@@ -10,6 +10,7 @@ import {
   saveUserPushSubscription,
   sendPushToUsers,
 } from '@/lib/webPushServer';
+import { checkAndConsumeRateLimit, getClientIpAddress } from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -51,8 +52,19 @@ async function resolvePushPrincipal(body: any): Promise<{
   };
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const ip = await getClientIpAddress(req);
+    const getRl = await checkAndConsumeRateLimit({
+      scope: 'push_config_get',
+      identifier: ip,
+      maxAttempts: 60,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!getRl.allowed) {
+      return NextResponse.json({ success: false, error: 'Too many requests' }, { status: 429 });
+    }
     const publicKey = await getPublicVapidKey();
     return NextResponse.json({
       success: true,
@@ -74,6 +86,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Forbidden origin' }, { status: 403 });
     }
     const body = await req.json().catch(() => ({}));
+    const ip = await getClientIpAddress(req);
+    const ipRl = await checkAndConsumeRateLimit({
+      scope: 'push_post_ip',
+      identifier: ip,
+      maxAttempts: 40,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!ipRl.allowed) {
+      return NextResponse.json({ success: false, error: 'Too many push requests' }, { status: 429 });
+    }
+
     const principal = await resolvePushPrincipal(body);
 
     if (!principal) {
@@ -84,6 +108,20 @@ export async function POST(req: NextRequest) {
     }
 
     const action = body?.action;
+
+    const userRl = await checkAndConsumeRateLimit({
+      scope: action === 'test' ? 'push_test_user' : 'push_action_user',
+      identifier: principal.userId,
+      maxAttempts: action === 'test' ? 6 : 25,
+      windowMs: 10 * 60 * 1000,
+      req,
+    });
+    if (!userRl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'تم تجاوز الحد المسموح لطلبات الإشعارات، يرجى المحاولة لاحقاً.' },
+        { status: 429 }
+      );
+    }
 
     if (action === 'status') {
       const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : undefined;

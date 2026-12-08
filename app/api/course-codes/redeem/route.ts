@@ -35,24 +35,41 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = await getClientIpAddress(req);
-    const rl = await checkAndConsumeRateLimit({
-      scope: 'redeem_code',
-      identifier: `${session.id}:${ip}`,
-      maxAttempts: 8,
-      windowMs: 15 * 60 * 1000,
-      blockDurationMs: 15 * 60 * 1000,
-      persistToAudit: true,
-      alertOnBlock: true,
-      alertTitle: 'محاولات متكررة لتخمين أكواد التفعيل',
-      actorId: session.id,
-      actorName: session.fullName,
-      actorRole: session.role,
-      req,
-    });
-    if (!rl.allowed) {
+    const [userRl, ipRl] = await Promise.all([
+      checkAndConsumeRateLimit({
+        scope: 'redeem_code_user',
+        identifier: session.id,
+        maxAttempts: 8,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: true,
+        alertOnBlock: true,
+        alertTitle: 'محاولات متكررة لتخمين أكواد التفعيل',
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+        req,
+      }),
+      checkAndConsumeRateLimit({
+        scope: 'redeem_code_ip',
+        identifier: ip,
+        maxAttempts: 18,
+        windowMs: 15 * 60 * 1000,
+        blockDurationMs: 15 * 60 * 1000,
+        persistToAudit: false,
+        alertOnBlock: true,
+        alertTitle: 'محاولات تخمين أكواد تفعيل من عنوان شبكة واحد',
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+        req,
+      }),
+    ]);
+    if (!userRl.allowed || !ipRl.allowed) {
+      const waitSec = Math.max(userRl.retryAfterSeconds, ipRl.retryAfterSeconds, 60);
       return NextResponse.json({
         success: false,
-        message: `تم رصد محاولات إدخال خاطئة متكررة. يرجى الانتظار ${rl.retryAfterSeconds} ثانية ثم إعادة المحاولة.`
+        message: `تم رصد محاولات إدخال خاطئة متكررة. يرجى الانتظار ${waitSec} ثانية ثم إعادة المحاولة.`
       }, { status: 429 });
     }
 

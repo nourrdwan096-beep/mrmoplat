@@ -120,7 +120,11 @@ export function probeYouTubeDurationClientSide(videoId: string, timeoutMs: numbe
 
   return new Promise((resolve) => {
     let resolved = false;
-    const probeDivId = `yt_probe_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const randSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8)
+        : String(Date.now());
+    const probeDivId = `yt_probe_${Date.now()}_${randSuffix}`;
     const container = document.createElement('div');
     container.id = probeDivId;
     container.style.position = 'fixed';
@@ -356,9 +360,13 @@ export function getStudentVideoNotes(itemId: string): VideoTimestampNote[] {
 
 export function saveStudentVideoNote(note: Omit<VideoTimestampNote, 'id' | 'createdAt'> & { id?: string }): VideoTimestampNote {
   const current = typeof window !== 'undefined' ? (JSON.parse(localStorage.getItem(STORAGE_NOTES_KEY) || '[]') as VideoTimestampNote[]) : [];
+  const generatedId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `vnote_${crypto.randomUUID().slice(0, 12)}`
+      : `vnote_${Date.now()}`;
   const newNote: VideoTimestampNote = {
     ...note,
-    id: note.id || 'vnote_' + Math.random().toString(36).substring(2, 9),
+    id: note.id || generatedId,
     createdAt: new Date().toISOString(),
   };
 

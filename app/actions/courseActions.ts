@@ -11,7 +11,7 @@ import {
 import { canAccessCourse, getItemTypePermissionKey } from '@/lib/assistantPermissions';
 import { secureRandomString } from '@/lib/cryptoRandom';
 import { signDocumentAccessToken } from '@/lib/sessionCrypto';
-import { isValidUuid, pickAllowedFields } from '@/lib/securityGuard';
+import { isSafeHttpOrRelativeUrl, isValidUuid, pickAllowedFields } from '@/lib/securityGuard';
 
 async function maskProtectedDocumentUrl(
   rawUrl: string | null | undefined,
@@ -149,7 +149,13 @@ export async function createCourse(courseData: any) {
     'publish_date',
     'expiry_date',
     'teacher_id',
-  ]);
+  ]) as Record<string, unknown>;
+  if (
+    safeCourse.thumbnail_url &&
+    !isSafeHttpOrRelativeUrl(safeCourse.thumbnail_url, { allowRelative: true, allowHttp: true, allowDataImage: true })
+  ) {
+    delete safeCourse.thumbnail_url;
+  }
   const { data, error } = await supabaseAdmin
     .from('courses')
     .insert([safeCourse])
@@ -221,7 +227,21 @@ export async function createUnitItem(itemData: any) {
     'max_exam_attempts',
     'start_date',
     'end_date',
-  ]);
+  ]) as Record<string, unknown>;
+  if (
+    safeItem.direct_video_url &&
+    !isSafeHttpOrRelativeUrl(safeItem.direct_video_url, { allowRelative: true, allowHttp: true })
+  ) {
+    throw new Error('رابط الفيديو غير آمن أو غير صالح.');
+  }
+  if (
+    safeItem.pdf_attachment_url &&
+    !String(safeItem.pdf_attachment_url).startsWith('idb://') &&
+    !String(safeItem.pdf_attachment_url).startsWith('data:application/pdf;base64,') &&
+    !isSafeHttpOrRelativeUrl(safeItem.pdf_attachment_url, { allowRelative: true, allowHttp: true, allowDataImage: true })
+  ) {
+    throw new Error('رابط المرفق غير آمن أو غير صالح.');
+  }
   const { data, error } = await supabaseAdmin
     .from('unit_items')
     .insert([safeItem])

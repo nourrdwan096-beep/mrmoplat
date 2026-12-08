@@ -36,6 +36,17 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized', messages: [] }, { status: 401 });
     }
 
+    const rl = await checkAndConsumeRateLimit({
+      scope: 'support_msg_get',
+      identifier: session.id,
+      maxAttempts: 90,
+      windowMs: 5 * 60 * 1000,
+      req,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json({ success: false, error: 'تم إرسال طلبات كثيرة جداً، يرجى الانتظار قليلاً.', messages: [] }, { status: 429 });
+    }
+
     const { searchParams } = new URL(req.url);
     const ticketId = searchParams.get('ticketId') || searchParams.get('ticket_id');
 

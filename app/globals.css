@@ -213,7 +213,9 @@ html {
   }
 
   #student-mind-map-printable.mm-bw-mode,
-  #student-mind-map-printable.mm-bw-mode * {
+  #student-mind-map-printable.mm-bw-mode *,
+  #student-notes-printable.mm-bw-mode,
+  #student-notes-printable.mm-bw-mode * {
     background-color: #ffffff !important;
     background-image: none !important;
     color: #0f172a !important;
@@ -234,10 +236,16 @@ html {
   }
 }
 
-.mm-bw-mode {
+.notebook-3d-perspective {
+  perspective: 1800px;
+}
+
+.mm-bw-mode,
+.mm-bw-mode [class*="mm-paper-"] {
   background-color: #ffffff !important;
   color: #0f172a !important;
   border-color: #0f172a !important;
+  filter: grayscale(100%);
 }
 
 .mm-bw-mode.mm-paper-grid {

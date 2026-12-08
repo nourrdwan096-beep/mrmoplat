@@ -41,23 +41,143 @@ export function sanitizePlainText(val: unknown, maxLength = 2000): string {
     .slice(0, maxLength);
 }
 
+const IPV4_REGEX =
+  /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_REGEX = /^[0-9a-fA-F:]{2,39}$/;
+
+export function isValidIpAddress(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 45) return false;
+  if (IPV4_REGEX.test(trimmed)) return true;
+  if (trimmed.includes(':') && IPV6_REGEX.test(trimmed)) {
+    const colons = trimmed.split(':').length - 1;
+    return colons >= 2 && colons <= 7 && !trimmed.includes(':::');
+  }
+  return false;
+}
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (
+    lower === '::1' ||
+    lower === '::' ||
+    lower.startsWith('fe80:') ||
+    lower.startsWith('fc') ||
+    lower.startsWith('fd')
+  ) {
+    return true;
+  }
+  if (!IPV4_REGEX.test(lower)) return false;
+  const parts = lower.split('.').map(Number);
+  if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return true;
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+  return false;
+}
+
+export function isSafeHttpOrRelativeUrl(
+  rawUrl: unknown,
+  options: { allowRelative?: boolean; allowHttp?: boolean; allowDataImage?: boolean } = {}
+): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 4096) return false;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return false;
+
+  if (options.allowRelative && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return !trimmed.includes('\\');
+  }
+
+  if (options.allowDataImage && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(trimmed)) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const allowedProtocols = options.allowHttp ? ['https:', 'http:'] : ['https:'];
+    if (!allowedProtocols.includes(parsed.protocol)) return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return false;
+    }
+    if (isValidIpAddress(host) && isPrivateOrReservedIp(host)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Extracts best-effort client IP from forwarded headers in Next.js API routes or Server Actions.
+ * Extracts hardened client IP from proxy headers without trusting forged non-IP or client-prepended private hops.
  */
 export async function getClientIpAddress(req?: NextRequest | Request): Promise<string> {
   try {
     const h = req ? req.headers : await headers();
     const cfIp = h.get('cf-connecting-ip')?.trim();
-    if (cfIp) return cfIp.slice(0, 48);
+    if (cfIp && isValidIpAddress(cfIp)) {
+      return cfIp;
+    }
+
     const xForwardedFor = h.get('x-forwarded-for');
     if (xForwardedFor) {
-      const first = xForwardedFor.split(',')[0]?.trim();
-      if (first) return first.slice(0, 48);
+      const candidates = xForwardedFor
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => isValidIpAddress(s));
+
+      // Walk right-to-left to skip attacker-forged leftmost entries and pick the outermost real client IP
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        if (!isPrivateOrReservedIp(candidates[i])) {
+          return candidates[i];
+        }
+      }
+      if (candidates.length > 0) {
+        return candidates[candidates.length - 1];
+      }
     }
+
     const realIp = h.get('x-real-ip')?.trim();
-    if (realIp) return realIp.slice(0, 48);
+    if (realIp && isValidIpAddress(realIp)) {
+      return realIp;
+    }
   } catch {}
   return 'unknown';
+}
+
+export async function getRequestRiskSignals(req?: NextRequest | Request): Promise<{
+  ip: string;
+  uaHash: string;
+  hasForwardedSpoofAttempt: boolean;
+}> {
+  const ip = await getClientIpAddress(req);
+  let uaHash = 'unknown';
+  let hasForwardedSpoofAttempt = false;
+  try {
+    const h = req ? req.headers : await headers();
+    const xff = h.get('x-forwarded-for') || '';
+    if (xff) {
+      const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.some((p) => !isValidIpAddress(p)) || parts.length > 6) {
+        hasForwardedSpoofAttempt = true;
+      }
+    }
+    const ua = (h.get('user-agent') || '').trim().slice(0, 300);
+    const lang = (h.get('accept-language') || '').trim().slice(0, 64);
+    const rawFingerprint = `${ua}|${lang}`;
+    const bytes = new TextEncoder().encode(rawFingerprint);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    uaHash = Array.from(new Uint8Array(digest))
+      .slice(0, 8)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {}
+  return { ip, uaHash, hasForwardedSpoofAttempt };
 }
 
 interface RateLimitEntry {

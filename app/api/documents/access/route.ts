@@ -113,30 +113,53 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const SAFE_INLINE_DATA_MIMES = new Set([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/jpg',
+      'image/webp',
+    ]);
+
     // Handle inline data URI cleanly instead of invalid HTTP 302 data: redirect
     if (rawUrl.startsWith('data:')) {
       const match = rawUrl.match(/^data:([^;]+);base64,(.+)$/i);
       if (match) {
-        const mime = match[1];
+        const mime = match[1].trim().toLowerCase();
         const buf = Buffer.from(match[2], 'base64');
-        const ext = mime.includes('pdf') ? 'pdf' : mime.split('/')[1] || 'bin';
-        const safeName = (itemRow.title || 'document').replace(/[\\/:*?"<>|]/g, '_');
+        const extMap: Record<string, string> = {
+          'application/pdf': 'pdf',
+          'image/png': 'png',
+          'image/jpeg': 'jpg',
+          'image/jpg': 'jpg',
+          'image/webp': 'webp',
+        };
+        const ext = extMap[mime] || 'bin';
+        const isSafeInline = SAFE_INLINE_DATA_MIMES.has(mime);
+        const disposition = wantDownload || !isSafeInline ? 'attachment' : 'inline';
+        const safeName = (itemRow.title || 'document').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
         return new NextResponse(buf, {
           status: 200,
           headers: {
-            'Content-Type': mime,
-            'Content-Disposition': `${wantDownload ? 'attachment' : 'inline'}; filename="${encodeURIComponent(safeName)}.${ext}"`,
+            'Content-Type': isSafeInline ? mime : 'application/octet-stream',
+            'Content-Disposition': `${disposition}; filename="${encodeURIComponent(safeName)}.${ext}"`,
             'Cache-Control': 'private, no-store, max-age=0',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
           },
         });
       }
     }
 
     const targetRedirect = wantDownload && resolved.downloadUrl ? resolved.downloadUrl : resolved.safeUrl;
+    if (!isSafeDocumentTargetUrl(targetRedirect)) {
+      return NextResponse.json({ success: false, error: 'وجهة الملف غير آمنة' }, { status: 400 });
+    }
     const redirectUrl = targetRedirect.startsWith('/') ? new URL(targetRedirect, req.url).toString() : targetRedirect;
 
     const res = NextResponse.redirect(redirectUrl, { status: 302 });
     res.headers.set('Cache-Control', 'private, no-store, max-age=0');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
     return res;
   } catch (err: any) {
     console.error('API /api/documents/access error:', err);

@@ -1,180 +1,54 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  PenTool,
-  Plus,
-  Edit3,
+  AlertCircle,
   Book,
-  ChevronRight,
-  ChevronLeft,
-  Palette,
-  Save,
-  Trash2,
-  Pin,
-  PinOff,
-  Search,
-  Copy,
-  Printer,
+  CheckCircle2,
+  Download,
   Maximize2,
   Minimize2,
-  CheckCircle2,
-  AlertCircle,
-  Layers,
-  RotateCw,
-  Shuffle,
-  Check,
-  X,
-  FileText,
+  Palette,
+  PenTool,
+  Pin,
+  PinOff,
+  Plus,
+  Save,
+  Search,
+  Sparkles,
+  StickyNote,
+  Type,
+  Upload,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import RichTextEditor from '@/components/RichTextEditor';
-import RichContentViewer from '@/components/RichContentViewer';
 import DeleteConfirmationModal from '@/components/DeleteConfirmationModal';
 import UndoDeleteToast from '@/components/UndoDeleteToast';
+import FlipNotebookBook from '@/components/student/FlipNotebookBook';
+import {
+  CATEGORIES,
+  NOTEBOOK_TEMPLATES,
+  NOTE_FONTS,
+  NOTE_ICONS,
+  NOTE_THEMES,
+  NoteCategory,
+  NoteFontId,
+  NotePage,
+  NotePaperStyle,
+  NotebookPrintColorMode,
+  NotebookTemplatePreset,
+  PAPER_STYLES,
+  STUDY_LAYOUT_SNIPPETS,
+  VocabCard,
+  countWords,
+  createSafeNoteId,
+  getFontById,
+  getThemeByColor,
+  shuffleItems,
+  stripHtml,
+} from '@/components/student/notebookCatalog';
+import { downloadNotePageImage } from '@/components/student/notebookImageExport';
 import { useAuth } from '@/context/AuthContext';
-
-type NoteCategory = 'general' | 'grammar' | 'vocab' | 'mistakes' | 'writing';
-type NotePaperStyle = 'english' | 'ruled' | 'cream' | 'dots' | 'grid' | 'plain';
-
-interface VocabCard {
-  id: string;
-  front: string;
-  back: string;
-  mastered?: boolean;
-}
-
-interface NotePage {
-  id: string;
-  title: string;
-  content: string;
-  color: string;
-  accentHex?: string;
-  icon: string;
-  date: string;
-  category?: NoteCategory;
-  isPinned?: boolean;
-  paperStyle?: NotePaperStyle;
-  vocabCards?: VocabCard[];
-  updatedAt?: string;
-}
-
-const NOTE_THEMES = [
-  {
-    id: 'amber',
-    label: 'كهرماني دافئ',
-    swatch: '#d97706',
-    borderClass: 'border-amber-300 dark:border-amber-800/60',
-    tintClass: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
-    legacyValue:
-      'bg-amber-100 dark:bg-amber-950/40 text-amber-950 dark:text-amber-100 border-amber-300 dark:border-amber-800/60',
-  },
-  {
-    id: 'blue',
-    label: 'أزرق سماوي',
-    swatch: '#0284c7',
-    borderClass: 'border-sky-300 dark:border-sky-800/60',
-    tintClass: 'bg-sky-500/10 text-sky-700 dark:text-sky-300',
-    legacyValue:
-      'bg-blue-100 dark:bg-blue-950/40 text-blue-950 dark:text-blue-100 border-blue-300 dark:border-blue-800/60',
-  },
-  {
-    id: 'emerald',
-    label: 'أخضر زمردي',
-    swatch: '#059669',
-    borderClass: 'border-emerald-300 dark:border-emerald-800/60',
-    tintClass: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-    legacyValue:
-      'bg-emerald-100 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 border-emerald-300 dark:border-emerald-800/60',
-  },
-  {
-    id: 'rose',
-    label: 'وردي هادئ',
-    swatch: '#e11d48',
-    borderClass: 'border-rose-300 dark:border-rose-800/60',
-    tintClass: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
-    legacyValue:
-      'bg-rose-100 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100 border-rose-300 dark:border-rose-800/60',
-  },
-  {
-    id: 'violet',
-    label: 'بنفسجي ملكي',
-    swatch: '#7c3aed',
-    borderClass: 'border-violet-300 dark:border-violet-800/60',
-    tintClass: 'bg-violet-500/10 text-violet-700 dark:text-violet-300',
-    legacyValue:
-      'bg-violet-100 dark:bg-violet-950/40 text-violet-950 dark:text-violet-100 border-violet-300 dark:border-violet-800/60',
-  },
-  {
-    id: 'slate',
-    label: 'رمادي كلاسيكي',
-    swatch: '#475569',
-    borderClass: 'border-slate-300 dark:border-slate-700',
-    tintClass: 'bg-slate-500/10 text-slate-700 dark:text-slate-300',
-    legacyValue:
-      'bg-slate-100 dark:bg-slate-800/60 text-slate-900 dark:text-slate-100 border-slate-300 dark:border-slate-700',
-  },
-];
-
-const CATEGORIES: { id: NoteCategory; label: string }[] = [
-  { id: 'general', label: 'عام' },
-  { id: 'grammar', label: 'قواعد Grammar' },
-  { id: 'vocab', label: 'كلمات Vocab' },
-  { id: 'mistakes', label: 'أخطاء شائعة' },
-  { id: 'writing', label: 'تعبير ومقال' },
-];
-
-const PAPER_STYLES: { id: NotePaperStyle; label: string }[] = [
-  { id: 'english', label: 'مسطر إنجليزي' },
-  { id: 'ruled', label: 'مسطر عادي' },
-  { id: 'cream', label: 'ورق دافئ' },
-  { id: 'dots', label: 'نقطي' },
-  { id: 'grid', label: 'مربعات' },
-  { id: 'plain', label: 'أبيض نقي' },
-];
-
-const NOTE_ICONS = ['📝', '💡', '🇬🇧', '⭐', '🎯', '📚', '🧠', '✨', '🔥', '📌'];
-
-const STUDY_LAYOUT_SNIPPETS: { id: string; label: string; html: string }[] = [
-  {
-    id: 'vocab_table',
-    label: '+ جدول مفردات',
-    html: `<table style="width:100%;border-collapse:collapse;margin:8px 0;"><thead><tr><th style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">الكلمة / المصطلح</th><th style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">المعنى</th><th style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">مثال توضيحي</th></tr></thead><tbody><tr><td style="border:1px solid #cbd5e1;padding:6px 10px;">...</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">...</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">...</td></tr></tbody></table><p><br></p>`,
-  },
-  {
-    id: 'grammar_box',
-    label: '+ قاعدة ومثال',
-    html: `<p><strong>📌 القاعدة الأساسية:</strong> اكتب شرح القاعدة هنا...</p><p><strong>✅ أمثلة تطبيقية:</strong></p><ul><li>مثال 1: ...</li><li>مثال 2: ...</li></ul><p><strong>💡 ملاحظة هامة:</strong> ...</p><p><br></p>`,
-  },
-  {
-    id: 'mistake_compare',
-    label: '+ خطأ وصواب',
-    html: `<p><strong style="color:#dc2626;">❌ الخطأ الشائع:</strong> اكتب الجملة الخاطئة...</p><p><strong style="color:#16a34a;">✅ الصواب:</strong> اكتب التصحيح مع السبب...</p><p><br></p>`,
-  },
-  {
-    id: 'checklist',
-    label: '+ نقاط مراجعة',
-    html: `<p><strong>🎯 نقاط مراجعة سريعة:</strong></p><ul><li>النقطة الأولى...</li><li>النقطة الثانية...</li></ul><p><br></p>`,
-  },
-];
-
-function stripHtml(html: string): string {
-  if (!html) return '';
-  return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-function countWords(html: string): number {
-  const plain = stripHtml(html);
-  if (!plain) return 0;
-  return plain.split(/\s+/).filter(Boolean).length;
-}
-
-function getThemeByColor(colorVal?: string) {
-  return (
-    NOTE_THEMES.find((t) => t.legacyValue === colorVal || t.id === colorVal) ||
-    NOTE_THEMES[0]
-  );
-}
 
 export default function StudentNotesPage() {
   const { currentUser } = useAuth();
@@ -185,20 +59,27 @@ export default function StudentNotesPage() {
   const [loading, setLoading] = useState(true);
   const [selectedNoteId, setSelectedNoteId] = useState<string>('');
 
-  // Index Filters & Focus Mode
+  // Index Filters & Electronic Book View State
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'pinned' | NoteCategory>('all');
   const [isFocusMode, setIsFocusMode] = useState(false);
+  const [isCoverOpen, setIsCoverOpen] = useState(true);
+  const [viewMode, setViewMode] = useState<'single' | 'spread'>('spread');
+  const [flipDirection, setFlipDirection] = useState<1 | -1>(1);
+  const [printColorMode, setPrintColorMode] = useState<NotebookPrintColorMode>('color');
+  const [isExportingImage, setIsExportingImage] = useState(false);
 
   // Editing state
   const [isEditing, setIsEditing] = useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
+  const [editSideNote, setEditSideNote] = useState('');
   const [editColor, setEditColor] = useState(NOTE_THEMES[0].legacyValue);
   const [editIcon, setEditIcon] = useState('📝');
   const [editCategory, setEditCategory] = useState<NoteCategory>('general');
   const [editPaperStyle, setEditPaperStyle] = useState<NotePaperStyle>('english');
+  const [editFontId, setEditFontId] = useState<NoteFontId>('modern');
   const [validationError, setValidationError] = useState('');
 
   // Flashcards State inside active note
@@ -214,9 +95,11 @@ export default function StudentNotesPage() {
   const [isUndoToastOpen, setIsUndoToastOpen] = useState(false);
   const [notificationMsg, setNotificationMsg] = useState('');
 
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
   const showNotice = (msg: string) => {
     setNotificationMsg(msg);
-    setTimeout(() => setNotificationMsg(''), 3000);
+    setTimeout(() => setNotificationMsg(''), 3200);
   };
 
   // Load notes from user-scoped localStorage
@@ -241,7 +124,6 @@ export default function StudentNotesPage() {
     }
   }, [storageKey]);
 
-  // Save notes to user-scoped localStorage
   const persistPages = (newPages: NotePage[]) => {
     setPages(newPages);
     try {
@@ -272,10 +154,11 @@ export default function StudentNotesPage() {
         if (!q) return true;
         const inTitle = p.title.toLowerCase().includes(q);
         const inBody = stripHtml(p.content).toLowerCase().includes(q);
+        const inSide = (p.sideNote || '').toLowerCase().includes(q);
         const inCards = (p.vocabCards || []).some(
           (c) => c.front.toLowerCase().includes(q) || c.back.toLowerCase().includes(q)
         );
-        return inTitle || inBody || inCards;
+        return inTitle || inBody || inSide || inCards;
       });
   }, [pages, searchQuery, categoryFilter]);
 
@@ -298,43 +181,62 @@ export default function StudentNotesPage() {
     [pages]
   );
 
-  const handleNext = () => {
-    if (currentPageIndex < filteredPages.length - 1) {
-      setSelectedNoteId(filteredPages[currentPageIndex + 1].id);
-      setFlippedCardIds({});
+  const handleSelectPage = (pageId: string, dir?: 1 | -1) => {
+    if (dir) {
+      setFlipDirection(dir);
+    } else {
+      const targetIdx = filteredPages.findIndex((p) => p.id === pageId);
+      setFlipDirection(targetIdx >= currentPageIndex ? 1 : -1);
     }
+    setSelectedNoteId(pageId);
+    setIsEditing(false);
+    setIsCreatingNew(false);
+    setFlippedCardIds({});
+    setIsCoverOpen(true);
   };
 
-  const handlePrev = () => {
-    if (currentPageIndex > 0) {
-      setSelectedNoteId(filteredPages[currentPageIndex - 1].id);
-      setFlippedCardIds({});
-    }
+  const applyTemplatePreset = (preset: NotebookTemplatePreset) => {
+    const theme = NOTE_THEMES[preset.colorIndex] || NOTE_THEMES[0];
+    setEditTitle(preset.suggestedTitle);
+    setEditContent(preset.html);
+    setEditSideNote(preset.sideNote);
+    setEditColor(theme.legacyValue);
+    setEditIcon(preset.icon);
+    setEditCategory(preset.category);
+    setEditPaperStyle(preset.paperStyle);
+    setEditFontId(preset.fontId);
+    setValidationError('');
   };
 
   const startNewPage = () => {
     setEditTitle('');
     setEditContent('');
+    setEditSideNote('');
     setEditColor(NOTE_THEMES[0].legacyValue);
     setEditIcon('📝');
     setEditCategory('general');
     setEditPaperStyle('english');
+    setEditFontId('modern');
     setValidationError('');
     setIsCreatingNew(true);
     setIsEditing(true);
+    setIsCoverOpen(true);
   };
 
   const editCurrentPage = () => {
     if (!currentPage) return;
     setEditTitle(currentPage.title);
     setEditContent(currentPage.content);
+    setEditSideNote(currentPage.sideNote || '');
     setEditColor(currentPage.color || NOTE_THEMES[0].legacyValue);
     setEditIcon(currentPage.icon || '📝');
     setEditCategory(currentPage.category || 'general');
     setEditPaperStyle(currentPage.paperStyle || 'english');
+    setEditFontId(currentPage.fontId || 'modern');
     setValidationError('');
     setIsCreatingNew(false);
     setIsEditing(true);
+    setIsCoverOpen(true);
   };
 
   const handleInsertSnippet = (snippetHtml: string) => {
@@ -343,7 +245,7 @@ export default function StudentNotesPage() {
 
   const savePage = () => {
     if (!editTitle.trim()) {
-      setValidationError('يرجى كتابة عنوان للملاحظة أولاً قبل الحفظ');
+      setValidationError('يرجى كتابة عنوان للصفحة أولاً قبل الحفظ');
       return;
     }
     setValidationError('');
@@ -356,28 +258,32 @@ export default function StudentNotesPage() {
               ...p,
               title: editTitle.trim(),
               content: editContent,
+              sideNote: editSideNote.trim() || undefined,
               color: editColor,
               accentHex: themeObj.swatch,
               icon: editIcon,
               category: editCategory,
               paperStyle: editPaperStyle,
+              fontId: editFontId,
               updatedAt: new Date().toISOString(),
             }
           : p
       );
       persistPages(updated);
       setSelectedNoteId(currentPage.id);
-      showNotice('تم حفظ تعديلات الملاحظة بنجاح');
+      showNotice('تم حفظ تعديلات الصفحة في دفترك الإلكتروني بنجاح');
     } else {
       const newPage: NotePage = {
-        id: 'note_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+        id: createSafeNoteId('note'),
         title: editTitle.trim(),
         content: editContent,
+        sideNote: editSideNote.trim() || undefined,
         color: editColor,
         accentHex: themeObj.swatch,
         icon: editIcon,
         category: editCategory,
         paperStyle: editPaperStyle,
+        fontId: editFontId,
         isPinned: false,
         vocabCards: [],
         date: new Date().toLocaleDateString('ar-EG', {
@@ -390,11 +296,13 @@ export default function StudentNotesPage() {
       const updated = [newPage, ...pages];
       persistPages(updated);
       setSelectedNoteId(newPage.id);
-      showNotice('تمت إضافة الصفحة الجديدة إلى مفكرتك بنجاح');
+      setFlipDirection(-1);
+      showNotice('تمت إضافة الصفحة الجديدة إلى دفترك بنجاح');
     }
 
     setIsEditing(false);
     setIsCreatingNew(false);
+    setIsCoverOpen(true);
   };
 
   const handleTogglePin = (noteId: string) => {
@@ -412,11 +320,19 @@ export default function StudentNotesPage() {
     persistPages(updated);
   };
 
+  const handleChangeFontLive = (fontId: NoteFontId) => {
+    if (!currentPage) return;
+    const updated = pages.map((p) =>
+      p.id === currentPage.id ? { ...p, fontId } : p
+    );
+    persistPages(updated);
+  };
+
   const handleDuplicateCurrentPage = () => {
     if (!currentPage) return;
     const clone: NotePage = {
       ...currentPage,
-      id: 'note_' + Date.now() + '_copy',
+      id: createSafeNoteId('note_copy'),
       title: `${currentPage.title} (نسخة)`,
       isPinned: false,
       date: new Date().toLocaleDateString('ar-EG', {
@@ -432,12 +348,12 @@ export default function StudentNotesPage() {
     showNotice('تم نسخ صفحة الملاحظة بنجاح');
   };
 
-  // Flashcards inside a note
+  // Flashcards inside active note
   const handleAddVocabCard = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentPage || !cardFrontInput.trim() || !cardBackInput.trim()) return;
     const newCard: VocabCard = {
-      id: 'fc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      id: createSafeNoteId('fc'),
       front: cardFrontInput.trim(),
       back: cardBackInput.trim(),
       mastered: false,
@@ -483,11 +399,7 @@ export default function StudentNotesPage() {
 
   const handleShuffleCards = () => {
     if (!currentPage || !currentPage.vocabCards || currentPage.vocabCards.length < 2) return;
-    const shuffled = [...currentPage.vocabCards];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
+    const shuffled = shuffleItems(currentPage.vocabCards);
     const updated = pages.map((p) =>
       p.id === currentPage.id ? { ...p, vocabCards: shuffled } : p
     );
@@ -495,14 +407,128 @@ export default function StudentNotesPage() {
     setFlippedCardIds({});
   };
 
-  // Step 1: Open Confirmation Modal
+  // Export & Print handlers
+  const handleDownloadImage = async (mode: NotebookPrintColorMode) => {
+    if (!currentPage) return;
+    setIsExportingImage(true);
+    try {
+      await downloadNotePageImage(currentPage, mode, {
+        studentName: currentUser?.fullName,
+        pageNumber: currentPageIndex + 1,
+        totalPages: Math.max(1, filteredPages.length),
+      });
+      showNotice(
+        mode === 'bw'
+          ? 'تم تنزيل الصفحة كصورة أبيض وأسود جاهزة للطباعة'
+          : 'تم تنزيل الصفحة كصورة ملونة عالية الدقة'
+      );
+    } finally {
+      setIsExportingImage(false);
+    }
+  };
+
+  const handlePrintMode = (mode: NotebookPrintColorMode) => {
+    const prevMode = printColorMode;
+    setPrintColorMode(mode);
+    setIsCoverOpen(true);
+    setTimeout(() => {
+      window.print();
+      setTimeout(() => setPrintColorMode(prevMode), 300);
+    }, 120);
+  };
+
+  // JSON Backup Export & Import
+  const handleExportJsonBackup = () => {
+    if (pages.length === 0) return;
+    const payload = {
+      platform: 'Easy English - Mr. Mohamed Radwan',
+      exportedAt: new Date().toISOString(),
+      pages,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `notebook-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showNotice('تم تنزيل نسخة احتياطية كاملة من دفترك الإلكتروني');
+  };
+
+  const handleImportJsonBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const rawArr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.pages) ? parsed.pages : null;
+      if (!rawArr || rawArr.length === 0) {
+        showNotice('الملف لا يحتوي على صفحات صالحة للاستيراد');
+        return;
+      }
+      const existingIds = new Set(pages.map((p) => p.id));
+      const imported: NotePage[] = [];
+      for (const item of rawArr.slice(0, 200)) {
+        if (!item || typeof item !== 'object' || typeof item.title !== 'string') continue;
+        const cleanId =
+          typeof item.id === 'string' && !existingIds.has(item.id)
+            ? item.id.slice(0, 80)
+            : createSafeNoteId('imp');
+        existingIds.add(cleanId);
+        imported.push({
+          id: cleanId,
+          title: item.title.slice(0, 180),
+          content: typeof item.content === 'string' ? item.content.slice(0, 120000) : '',
+          sideNote: typeof item.sideNote === 'string' ? item.sideNote.slice(0, 2000) : undefined,
+          color: typeof item.color === 'string' ? item.color : NOTE_THEMES[0].legacyValue,
+          accentHex: typeof item.accentHex === 'string' ? item.accentHex : NOTE_THEMES[0].swatch,
+          icon: typeof item.icon === 'string' ? item.icon.slice(0, 8) : '📝',
+          date:
+            typeof item.date === 'string'
+              ? item.date.slice(0, 60)
+              : new Date().toLocaleDateString('ar-EG'),
+          category: CATEGORIES.some((c) => c.id === item.category) ? item.category : 'general',
+          paperStyle: PAPER_STYLES.some((p) => p.id === item.paperStyle) ? item.paperStyle : 'english',
+          fontId: NOTE_FONTS.some((f) => f.id === item.fontId) ? item.fontId : 'modern',
+          isPinned: Boolean(item.isPinned),
+          vocabCards: Array.isArray(item.vocabCards)
+            ? item.vocabCards
+                .filter((c: any) => c && typeof c.front === 'string' && typeof c.back === 'string')
+                .slice(0, 60)
+                .map((c: any) => ({
+                  id: createSafeNoteId('fc'),
+                  front: c.front.slice(0, 200),
+                  back: c.back.slice(0, 300),
+                  mastered: Boolean(c.mastered),
+                }))
+            : [],
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      if (imported.length === 0) {
+        showNotice('تعذر قراءة صفحات صالحة من هذا الملف');
+        return;
+      }
+      const merged = [...imported, ...pages];
+      persistPages(merged);
+      setSelectedNoteId(imported[0].id);
+      setIsCoverOpen(true);
+      showNotice(`تم استيراد ${imported.length} صفحة إلى دفترك بنجاح`);
+    } catch {
+      showNotice('تعذر قراءة ملف النسخة الاحتياطية؛ تأكد أنه ملف JSON صحيح');
+    }
+  };
+
+  // Delete & 5-Second Undo
   const requestDeletePage = () => {
     if (!currentPage) return;
     setItemToDelete(currentPage);
     setIsDeleteModalOpen(true);
   };
 
-  // Step 2: Confirm Delete -> Trigger 5-Second Undo Toast
   const handleConfirmDelete = () => {
     if (!itemToDelete) return;
     const target = itemToDelete;
@@ -522,16 +548,13 @@ export default function StudentNotesPage() {
     setIsUndoToastOpen(true);
   };
 
-  // Step 3: Undo deletion within 5 seconds
   const handleUndoDelete = () => {
     if (!pendingDeletedItem) return;
     const { item, index } = pendingDeletedItem;
-
     const restored = [...pages];
     restored.splice(Math.min(index, restored.length), 0, item);
     persistPages(restored);
     setSelectedNoteId(item.id);
-
     setPendingDeletedItem(null);
     setIsUndoToastOpen(false);
     showNotice('تم التراجع عن حذف الملاحظة بنجاح');
@@ -543,26 +566,29 @@ export default function StudentNotesPage() {
     showNotice('تم حذف الملاحظة نهائياً من دفترك');
   };
 
-  const activePaper = isEditing
-    ? editPaperStyle
-    : currentPage?.paperStyle || 'english';
-  const activeTheme = getThemeByColor(
-    isEditing ? editColor : currentPage?.color
-  );
-  const currentCards = currentPage?.vocabCards || [];
-  const masteredCardsCount = currentCards.filter((c) => c.mastered).length;
+  const activeTheme = getThemeByColor(isEditing ? editColor : currentPage?.color);
+  const activePaper = isEditing ? editPaperStyle : currentPage?.paperStyle || 'english';
+  const activeFont = getFontById(isEditing ? editFontId : currentPage?.fontId);
 
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto flex flex-col gap-6" dir="rtl">
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handleImportJsonBackup}
+        className="hidden"
+      />
+
       {/* Header */}
       <div className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <h1 className="text-2xl md:text-3xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
-            <span>مفكرة ملاحظاتي</span>
+            <span>الدفتر الإلكتروني التفاعلي</span>
             <PenTool className="w-6 h-6 text-amber-500" />
           </h1>
           <p className="text-slate-500 dark:text-slate-400 font-medium text-sm">
-            دفتر منظم لتدوين القواعد، المفردات، الأخطاء الشائعة، وبطاقات الحفظ السريعة.
+            دفتر حقيقي إلكتروني يتقلب بواقعية لتدوين القواعد، الكلمات، ملاحظات الهامش، وبطاقات الحفظ مع تنزيل وطباعة احترافية.
           </p>
         </div>
 
@@ -582,18 +608,29 @@ export default function StudentNotesPage() {
                 ) : (
                   <>
                     <Maximize2 className="w-4 h-4 text-amber-500" />
-                    <span>وضع القراءة الهادئة</span>
+                    <span>ملء شاشة الدفتر</span>
                   </>
                 )}
               </button>
 
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                onClick={handleExportJsonBackup}
+                className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                title="حفظ نسخة احتياطية JSON"
               >
-                <Printer className="w-4 h-4 text-slate-500" />
-                <span>طباعة الصفحة</span>
+                <Download className="w-4 h-4 text-emerald-500" />
+                <span>نسخة احتياطية</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-500 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                title="استيراد نسخة احتياطية JSON"
+              >
+                <Upload className="w-4 h-4 text-sky-500" />
+                <span>استيراد</span>
               </button>
             </>
           )}
@@ -635,39 +672,47 @@ export default function StudentNotesPage() {
           </div>
           <div className="space-y-2 max-w-md mx-auto">
             <h2 className="text-xl md:text-2xl font-black text-slate-900 dark:text-white">
-              دفتر ملاحظاتك جاهز لأول صفحة
+              دفترك الإلكتروني جاهز لأول صفحة
             </h2>
             <p className="text-slate-500 dark:text-slate-400 font-medium text-sm leading-relaxed">
-              دوّن ملخصات القواعد، قوائم الكلمات الصعبة، وأضف بطاقات حفظ لتختبر نفسك في أي وقت.
+              ابدأ بكتابة أول صفحة بحرية كاملة أو اختر قالباً دراسياً، ثم قلّب صفحات دفترك وحمّلها كصور للطباعة بالألوان أو أبيض وأسود.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={startNewPage}
-            className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-600 text-slate-950 px-6 py-3 rounded-xl font-black text-sm transition-transform active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            <span>إضافة أول صفحة ملاحظات</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={startNewPage}
+              className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-600 text-slate-950 px-6 py-3 rounded-xl font-black text-sm transition-transform active:scale-95"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إضافة أول صفحة ملاحظات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="inline-flex items-center gap-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white px-5 py-3 rounded-xl font-bold text-sm transition-colors"
+            >
+              <Upload className="w-4 h-4 text-sky-500" />
+              <span>استيراد نسخة محفوظة</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Smart Index Sidebar */}
           {!isFocusMode && (
-            <aside className="no-print lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4">
-              {/* Search Box */}
+            <aside className="no-print lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 space-y-4">
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ابحث في العناوين أو الكلمات..."
+                  placeholder="ابحث في صفحات الدفتر..."
                   className="w-full pr-10 pl-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
                 />
               </div>
 
-              {/* Category Filter Buttons */}
               <div className="flex flex-wrap gap-1.5">
                 {[
                   { id: 'all', label: 'الكل' },
@@ -679,9 +724,7 @@ export default function StudentNotesPage() {
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() =>
-                        setCategoryFilter(tab.id as 'all' | 'pinned' | NoteCategory)
-                      }
+                      onClick={() => setCategoryFilter(tab.id as 'all' | 'pinned' | NoteCategory)}
                       className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
@@ -694,44 +737,36 @@ export default function StudentNotesPage() {
                 })}
               </div>
 
-              {/* Quiet Tabular Summary Line */}
               <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400 px-1 tabular-nums border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <span>{filteredPages.length} صفحة</span>
                 <span>{totalWordsAcrossNotebook} كلمة إجمالاً</span>
               </div>
 
-              {/* Notes Index List */}
-              <div className="space-y-2 max-h-[520px] overflow-y-auto custom-scrollbar pl-1">
+              <div className="space-y-2 max-h-[540px] overflow-y-auto custom-scrollbar pl-1">
                 {filteredPages.length === 0 ? (
                   <div className="text-center py-8 text-xs font-bold text-slate-400">
-                    لا توجد ملاحظات تطابق البحث الحالي
+                    لا توجد صفحات تطابق البحث الحالي
                   </div>
                 ) : (
-                  filteredPages.map((note) => {
+                  filteredPages.map((note, idx) => {
                     const isActive = currentPage?.id === note.id && !isCreatingNew;
                     const theme = getThemeByColor(note.color);
                     const catLabel =
-                      CATEGORIES.find((c) => c.id === (note.category || 'general'))
-                        ?.label.split(' ')[0] || 'عام';
+                      CATEGORIES.find((c) => c.id === (note.category || 'general'))?.label.split(' ')[0] || 'عام';
                     const words = countWords(note.content);
                     const cardsLen = note.vocabCards?.length || 0;
 
                     return (
                       <div
                         key={note.id}
-                        className={`rounded-2xl border p-3 transition-all cursor-pointer flex items-start justify-between gap-2.5 ${
+                        className={`rounded-2xl border p-3 transition-all cursor-pointer flex items-start justify-between gap-2 ${
                           isActive
                             ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-400 dark:border-amber-700'
                             : 'bg-slate-50/60 dark:bg-slate-950/40 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                         }`}
-                        onClick={() => {
-                          setSelectedNoteId(note.id);
-                          setIsEditing(false);
-                          setIsCreatingNew(false);
-                          setFlippedCardIds({});
-                        }}
+                        onClick={() => handleSelectPage(note.id)}
                       >
-                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
                           <span
                             className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0"
                             style={{ backgroundColor: note.accentHex || theme.swatch }}
@@ -739,10 +774,11 @@ export default function StudentNotesPage() {
                           />
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-base leading-none shrink-0">
-                                {note.icon || '📝'}
+                              <span className="text-xs font-black text-slate-400 tabular-nums shrink-0">
+                                {idx + 1}.
                               </span>
-                              <h3 className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+                              <span className="text-sm leading-none shrink-0">{note.icon || '📝'}</span>
+                              <h3 className="text-xs font-black text-slate-900 dark:text-white truncate">
                                 {note.title}
                               </h3>
                             </div>
@@ -787,75 +823,84 @@ export default function StudentNotesPage() {
             </aside>
           )}
 
-          {/* Open Notebook Page Canvas */}
-          <section
-            id="student-notes-printable"
-            className={`${
-              isFocusMode ? 'lg:col-span-12 max-w-4xl mx-auto w-full' : 'lg:col-span-8'
-            }`}
-          >
-            <div
-              className={`rounded-3xl border ${activeTheme.borderClass} mm-paper-${activePaper} shadow-sm relative overflow-hidden transition-colors duration-300`}
-            >
-              {/* Top Theme Color Bar */}
+          {/* Main Book Stage OR Interactive Writing Studio */}
+          <section className={isFocusMode ? 'lg:col-span-12 w-full' : 'lg:col-span-9'}>
+            {isEditing ? (
               <div
-                className="h-1.5 w-full"
-                style={{ backgroundColor: activeTheme.swatch }}
-              />
+                className={`rounded-3xl border ${activeTheme.borderClass} mm-paper-${activePaper} shadow-md relative overflow-hidden`}
+                style={{ fontFamily: activeFont.cssFont }}
+              >
+                <div className="h-1.5 w-full" style={{ backgroundColor: activeTheme.swatch }} />
 
-              {/* Subtle Physical Binder Rings */}
-              <div className="hidden sm:flex absolute left-0 top-1.5 bottom-0 w-7 border-r border-slate-200/70 dark:border-slate-800/80 flex-col justify-evenly py-10 z-10 pointer-events-none">
-                {[...Array(7)].map((_, i) => (
-                  <div
-                    key={i}
-                    className="w-5 h-3.5 bg-slate-200 dark:bg-slate-800 rounded-r-full border-y border-r border-slate-300 dark:border-slate-700 -ml-0.5"
-                  />
-                ))}
-              </div>
+                <div className="p-5 sm:p-8 space-y-5">
+                  {validationError && (
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-black flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{validationError}</span>
+                    </div>
+                  )}
 
-              <div className="sm:ml-7 p-5 sm:p-8 min-h-[540px] flex flex-col justify-between relative z-10">
-                {isEditing ? (
-                  /* EDITING / CREATING MODE */
-                  <div className="space-y-5">
-                    {validationError && (
-                      <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-black flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 shrink-0" />
-                        <span>{validationError}</span>
-                      </div>
-                    )}
-
-                    {/* Title & Emoji */}
-                    <div className="space-y-3 pb-4 border-b border-slate-200/80 dark:border-slate-800">
-                      <div className="flex flex-wrap gap-1.5">
-                        {NOTE_ICONS.map((ic) => (
+                  {/* Quick Templates Selector when creating new page */}
+                  {isCreatingNew && (
+                    <div className="space-y-2 pb-4 border-b border-slate-200/80 dark:border-slate-800">
+                      <span className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-amber-500" />
+                        <span>ابدأ بصفحة فارغة أو اختر قالباً تنظيمياً سريعاً:</span>
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2">
+                        {NOTEBOOK_TEMPLATES.map((tpl) => (
                           <button
-                            key={ic}
+                            key={tpl.id}
                             type="button"
-                            onClick={() => setEditIcon(ic)}
-                            className={`w-8 h-8 rounded-xl text-base flex items-center justify-center transition-transform ${
-                              editIcon === ic
-                                ? 'bg-amber-500/20 ring-2 ring-amber-500 scale-105'
-                                : 'bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 hover:scale-105'
-                            }`}
+                            onClick={() => applyTemplatePreset(tpl)}
+                            className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 hover:border-amber-500 text-right space-y-0.5 transition-colors"
                           >
-                            {ic}
+                            <div className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{tpl.icon}</span>
+                              <span className="truncate">{tpl.label}</span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                              {tpl.description}
+                            </p>
                           </button>
                         ))}
                       </div>
+                    </div>
+                  )}
 
-                      <input
-                        type="text"
-                        required
-                        placeholder="عنوان الصفحة (مثال: قواعد الأزمنة المركبة أو كلمات الوحدة الثالثة)..."
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className="w-full text-xl md:text-2xl font-black bg-transparent border-b-2 border-slate-300 dark:border-slate-700 focus:border-amber-500 outline-none pb-2 text-slate-900 dark:text-white placeholder:text-slate-400"
-                      />
+                  {/* Title & Icon */}
+                  <div className="space-y-3 pb-4 border-b border-slate-200/80 dark:border-slate-800">
+                    <div className="flex flex-wrap gap-1.5">
+                      {NOTE_ICONS.map((ic) => (
+                        <button
+                          key={ic}
+                          type="button"
+                          onClick={() => setEditIcon(ic)}
+                          className={`w-8 h-8 rounded-xl text-base flex items-center justify-center transition-transform ${
+                            editIcon === ic
+                              ? 'bg-amber-500/20 ring-2 ring-amber-500 scale-105'
+                              : 'bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 hover:scale-105'
+                          }`}
+                        >
+                          {ic}
+                        </button>
+                      ))}
                     </div>
 
-                    {/* Category, Theme Color & Paper Texture */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-                      <div className="space-y-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="عنوان الصفحة (مثال: قواعد Unit 3 أو أهم كلمات التراجم)..."
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="w-full text-xl md:text-2xl font-black bg-transparent border-b-2 border-slate-300 dark:border-slate-700 focus:border-amber-500 outline-none pb-2 text-slate-900 dark:text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  {/* Category, Theme Color, Paper Texture & Font */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-white/85 dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
                         <span className="text-xs font-black text-slate-700 dark:text-slate-300 block">
                           تصنيف الصفحة:
                         </span>
@@ -877,29 +922,59 @@ export default function StudentNotesPage() {
                         </div>
                       </div>
 
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                            <Palette className="w-3.5 h-3.5 text-amber-500" />
-                            <span>لون الصفحة ونوع الورق:</span>
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            {NOTE_THEMES.map((t) => (
-                              <button
-                                key={t.id}
-                                type="button"
-                                title={t.label}
-                                onClick={() => setEditColor(t.legacyValue)}
-                                className={`w-5 h-5 rounded-full border-2 transition-transform ${
-                                  editColor === t.legacyValue
-                                    ? 'scale-125 border-slate-900 dark:border-white'
-                                    : 'border-transparent'
-                                }`}
-                                style={{ backgroundColor: t.swatch }}
-                              />
-                            ))}
-                          </div>
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                          <Type className="w-3.5 h-3.5 text-amber-500" />
+                          <span>خط الكتابة داخل الصفحة:</span>
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {NOTE_FONTS.map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setEditFontId(f.id)}
+                              style={{ fontFamily: f.cssFont }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                                editFontId === f.id
+                                  ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
                         </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                          <Palette className="w-3.5 h-3.5 text-amber-500" />
+                          <span>لون شريط الصفحة:</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {NOTE_THEMES.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              title={t.label}
+                              onClick={() => setEditColor(t.legacyValue)}
+                              className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                                editColor === t.legacyValue
+                                  ? 'scale-125 border-slate-900 dark:border-white'
+                                  : 'border-transparent'
+                              }`}
+                              style={{ backgroundColor: t.swatch }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-black text-slate-700 dark:text-slate-300 block">
+                          نوع الورق:
+                        </span>
                         <div className="flex flex-wrap gap-1.5">
                           {PAPER_STYLES.map((ps) => (
                             <button
@@ -918,369 +993,114 @@ export default function StudentNotesPage() {
                         </div>
                       </div>
                     </div>
+                  </div>
 
-                    {/* Blank Layout Inserters */}
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
-                        أدوات تنظيم جاهزة للإدراج داخل الصفحة (اختياري):
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {STUDY_LAYOUT_SNIPPETS.map((sn) => (
-                          <button
-                            key={sn.id}
-                            type="button"
-                            onClick={() => handleInsertSnippet(sn.html)}
-                            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-amber-500 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors"
-                          >
-                            {sn.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Rich Text Editor */}
-                    <RichTextEditor
-                      value={editContent}
-                      onChange={setEditContent}
-                      placeholder="ابدأ بتدوين القاعدة أو الكلمات أو ملخص الدرس هنا..."
-                      minHeight="min-h-[240px]"
-                      showStickers={true}
-                      showAnimations={true}
-                    />
-
-                    {/* Edit Footer Actions */}
-                    <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsEditing(false);
-                          setIsCreatingNew(false);
-                        }}
-                        className="px-5 py-2.5 rounded-xl font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 text-xs transition-colors"
-                      >
-                        إلغاء
-                      </button>
-                      <button
-                        type="button"
-                        onClick={savePage}
-                        className="px-6 py-2.5 rounded-xl font-black bg-amber-500 hover:bg-amber-600 text-slate-950 transition-transform active:scale-95 flex items-center gap-2 text-xs shadow-sm"
-                      >
-                        <Save className="w-4 h-4" />
-                        <span>حفظ الصفحة</span>
-                      </button>
+                  {/* Quick Snippets */}
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                      أدوات تنظيم جاهزة للإدراج داخل الصفحة (اختياري):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {STUDY_LAYOUT_SNIPPETS.map((sn) => (
+                        <button
+                          key={sn.id}
+                          type="button"
+                          onClick={() => handleInsertSnippet(sn.html)}
+                          className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-amber-500 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors"
+                        >
+                          {sn.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                ) : (
-                  /* VIEW MODE */
-                  currentPage && (
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={currentPage.id}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -6 }}
-                        transition={{ duration: 0.16 }}
-                        className="flex flex-col flex-1 justify-between gap-8"
-                      >
-                        <div className="space-y-6">
-                          {/* Note Header */}
-                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800">
-                            <div className="space-y-1.5 min-w-0">
-                              <h2 className="text-2xl md:text-3xl font-black text-slate-900 dark:text-white flex items-center gap-2.5 flex-wrap">
-                                <span className="text-2xl sm:text-3xl shrink-0">
-                                  {currentPage.icon || '📝'}
-                                </span>
-                                <span className="break-words">{currentPage.title}</span>
-                              </h2>
-                              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                <span>
-                                  {CATEGORIES.find(
-                                    (c) => c.id === (currentPage.category || 'general')
-                                  )?.label || 'عام'}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span>{currentPage.date}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{countWords(currentPage.content)} كلمة</span>
-                                {currentPage.isPinned && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="text-amber-600 dark:text-amber-400 font-bold">
-                                      مثبتة
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
 
-                            {/* Sheet Toolbar Actions */}
-                            <div className="no-print flex flex-wrap items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePin(currentPage.id)}
-                                title={currentPage.isPinned ? 'إلغاء التثبيت' : 'تثبيت الصفحة'}
-                                className={`p-2 rounded-xl border text-xs font-bold transition-colors ${
-                                  currentPage.isPinned
-                                    ? 'bg-amber-500/15 border-amber-400 text-amber-700 dark:text-amber-300'
-                                    : 'bg-white/90 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-400'
-                                }`}
-                              >
-                                <Pin className="w-4 h-4" />
-                              </button>
+                  {/* Rich Text Editor */}
+                  <RichTextEditor
+                    value={editContent}
+                    onChange={setEditContent}
+                    placeholder="ابدأ بالكتابة بحرية هنا..."
+                    minHeight="min-h-[260px]"
+                    showStickers={true}
+                    showAnimations={true}
+                  />
 
-                              <button
-                                type="button"
-                                onClick={handleDuplicateCurrentPage}
-                                title="نسخ هذه الصفحة"
-                                className="p-2 rounded-xl bg-white/90 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400 transition-colors"
-                              >
-                                <Copy className="w-4 h-4" />
-                              </button>
+                  {/* Side Margin Note Input */}
+                  <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/60 space-y-2">
+                    <label className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span>ملاحظة الهامش السريعة / فكرة الامتحان (اختياري):</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editSideNote}
+                      onChange={(e) => setEditSideNote(e.target.value)}
+                      placeholder="اكتب تلخيصاً سريعاً أو تركة مهمة تتذكرها فور فتح هذه الصفحة..."
+                      className="w-full px-3.5 py-2 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-amber-200 dark:border-amber-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
 
-                              <button
-                                type="button"
-                                onClick={editCurrentPage}
-                                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/90 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-blue-500 text-slate-800 dark:text-white font-bold text-xs transition-colors"
-                              >
-                                <Edit3 className="w-3.5 h-3.5 text-blue-500" />
-                                <span>تعديل</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={requestDeletePage}
-                                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 font-bold text-xs transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>حذف</span>
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Live Quick Paper Switcher */}
-                          <div className="no-print flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                            <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-bold">
-                              <FileText className="w-3.5 h-3.5" />
-                              <span>خلفية الورقة:</span>
-                              {PAPER_STYLES.map((ps) => (
-                                <button
-                                  key={ps.id}
-                                  type="button"
-                                  onClick={() => handleChangePaperStyleLive(ps.id)}
-                                  className={`px-2 py-0.5 rounded-md transition-colors whitespace-nowrap ${
-                                    activePaper === ps.id
-                                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black'
-                                      : 'hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                                  }`}
-                                >
-                                  {ps.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          {/* Rich Note Content */}
-                          <div className="leading-relaxed text-base md:text-lg text-slate-900 dark:text-slate-100">
-                            {stripHtml(currentPage.content) ? (
-                              <RichContentViewer content={currentPage.content} />
-                            ) : (
-                              <p className="text-sm text-slate-400 italic">
-                                هذه الصفحة لا تحتوي على نص بعد — اضغط على «تعديل» للبدء بالكتابة.
-                              </p>
-                            )}
-                          </div>
-
-                          {/* Quick Recall Flashcards Section inside this note */}
-                          <div className="pt-6 border-t border-dashed border-slate-300 dark:border-slate-700 space-y-4">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div>
-                                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                                  <Layers className="w-4 h-4 text-amber-500" />
-                                  <span>بطاقات المراجعة السريعة لهذه الصفحة</span>
-                                </h3>
-                                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                  {currentCards.length === 0
-                                    ? 'أضف كلمات أو أسئلة قصيرة لتختبر نفسك بقلب البطاقة'
-                                    : `أتقنت ${masteredCardsCount} من ${currentCards.length} بطاقة`}
-                                </p>
-                              </div>
-
-                              <div className="no-print flex items-center gap-2">
-                                {currentCards.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={handleShuffleCards}
-                                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 hover:border-amber-500"
-                                  >
-                                    <Shuffle className="w-3.5 h-3.5" />
-                                    <span>خلط</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setIsAddingCard((v) => !v)}
-                                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black flex items-center gap-1"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>إضافة بطاقة</span>
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Inline Add Flashcard Form */}
-                            {isAddingCard && (
-                              <form
-                                onSubmit={handleAddVocabCard}
-                                className="no-print p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
-                              >
-                                <div className="sm:col-span-5 space-y-1">
-                                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
-                                    الوجه الأول (الكلمة / السؤال)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    required
-                                    value={cardFrontInput}
-                                    onChange={(e) => setCardFrontInput(e.target.value)}
-                                    placeholder="مثال: Persist in"
-                                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
-                                  />
-                                </div>
-                                <div className="sm:col-span-5 space-y-1">
-                                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
-                                    الوجه الخلفي (المعنى / الإجابة)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    required
-                                    value={cardBackInput}
-                                    onChange={(e) => setCardBackInput(e.target.value)}
-                                    placeholder="مثال: يثابر على / يصر على"
-                                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
-                                  />
-                                </div>
-                                <div className="sm:col-span-2 flex items-center gap-1.5">
-                                  <button
-                                    type="submit"
-                                    className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center"
-                                    title="حفظ البطاقة"
-                                  >
-                                    <Check className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setIsAddingCard(false)}
-                                    className="py-2 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"
-                                    title="إلغاء"
-                                  >
-                                    <X className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              </form>
-                            )}
-
-                            {/* Interactive Flip Cards Grid */}
-                            {currentCards.length > 0 && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                {currentCards.map((card) => {
-                                  const isFlipped = Boolean(flippedCardIds[card.id]);
-                                  return (
-                                    <div
-                                      key={card.id}
-                                      onClick={() =>
-                                        setFlippedCardIds((prev) => ({
-                                          ...prev,
-                                          [card.id]: !prev[card.id],
-                                        }))
-                                      }
-                                      className={`cursor-pointer rounded-2xl border p-4 transition-all select-none flex flex-col justify-between gap-3 ${
-                                        isFlipped
-                                          ? 'bg-slate-900 dark:bg-slate-800 text-white border-slate-800'
-                                          : card.mastered
-                                          ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800'
-                                          : 'bg-white/95 dark:bg-slate-900/95 border-slate-200 dark:border-slate-800 hover:border-amber-400'
-                                      }`}
-                                    >
-                                      <div className="flex items-center justify-between gap-2 text-[10px] font-bold opacity-70">
-                                        <span>
-                                          {isFlipped ? 'الإجابة / المعنى' : 'اضغط لقلب البطاقة'}
-                                        </span>
-                                        <RotateCw className="w-3 h-3" />
-                                      </div>
-
-                                      <div className="text-sm sm:text-base font-black text-center py-2 break-words">
-                                        {isFlipped ? card.back : card.front}
-                                      </div>
-
-                                      <div
-                                        className="no-print flex items-center justify-between pt-2 border-t border-current/10"
-                                        onClick={(e) => e.stopPropagation()}
-                                      >
-                                        <button
-                                          type="button"
-                                          onClick={() => handleToggleCardMastered(card.id)}
-                                          className={`text-[11px] font-black flex items-center gap-1 ${
-                                            card.mastered
-                                              ? 'text-emerald-500'
-                                              : isFlipped
-                                              ? 'text-slate-300 hover:text-emerald-400'
-                                              : 'text-slate-500 hover:text-emerald-600'
-                                          }`}
-                                        >
-                                          <CheckCircle2 className="w-3.5 h-3.5" />
-                                          <span>{card.mastered ? 'تم الإتقان' : 'حدّد كمتقن'}</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteVocabCard(card.id)}
-                                          className="text-slate-400 hover:text-rose-500 p-1"
-                                          title="حذف البطاقة"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Notebook Footer Pagination */}
-                        <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-                          <span>مفكرة مستر محمد رضوان</span>
-                          <div className="no-print flex items-center gap-2 tabular-nums">
-                            <button
-                              type="button"
-                              onClick={handlePrev}
-                              disabled={currentPageIndex === 0}
-                              className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 disabled:opacity-35 hover:border-amber-500 transition-colors"
-                              title="الصفحة السابقة"
-                            >
-                              <ChevronRight className="w-4 h-4" />
-                            </button>
-                            <span>
-                              صفحة {currentPageIndex + 1} من {Math.max(1, filteredPages.length)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={handleNext}
-                              disabled={currentPageIndex >= filteredPages.length - 1}
-                              className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 disabled:opacity-35 hover:border-amber-500 transition-colors"
-                              title="الصفحة التالية"
-                            >
-                              <ChevronLeft className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      </motion.div>
-                    </AnimatePresence>
-                  )
-                )}
+                  {/* Save / Cancel */}
+                  <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditing(false);
+                        setIsCreatingNew(false);
+                      }}
+                      className="px-5 py-2.5 rounded-xl font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 text-xs transition-colors"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      onClick={savePage}
+                      className="px-6 py-2.5 rounded-xl font-black bg-amber-500 hover:bg-amber-600 text-slate-950 transition-transform active:scale-95 flex items-center gap-2 text-xs shadow-sm"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>حفظ الصفحة</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
+            ) : currentPage ? (
+              <FlipNotebookBook
+                pages={pages}
+                filteredPages={filteredPages}
+                currentPage={currentPage}
+                currentPageIndex={currentPageIndex}
+                studentName={currentUser?.fullName}
+                isCoverOpen={isCoverOpen}
+                onToggleCover={setIsCoverOpen}
+                viewMode={viewMode}
+                onChangeViewMode={setViewMode}
+                printColorMode={printColorMode}
+                onChangePrintColorMode={setPrintColorMode}
+                onSelectPage={handleSelectPage}
+                flipDirection={flipDirection}
+                onEditCurrent={editCurrentPage}
+                onDuplicateCurrent={handleDuplicateCurrentPage}
+                onDeleteCurrent={requestDeletePage}
+                onTogglePin={handleTogglePin}
+                onChangePaperStyleLive={handleChangePaperStyleLive}
+                onChangeFontLive={handleChangeFontLive}
+                onStartNewPage={startNewPage}
+                onDownloadImage={handleDownloadImage}
+                onPrintMode={handlePrintMode}
+                isExportingImage={isExportingImage}
+                isAddingCard={isAddingCard}
+                setIsAddingCard={setIsAddingCard}
+                cardFrontInput={cardFrontInput}
+                setCardFrontInput={setCardFrontInput}
+                cardBackInput={cardBackInput}
+                setCardBackInput={setCardBackInput}
+                flippedCardIds={flippedCardIds}
+                setFlippedCardIds={setFlippedCardIds}
+                onAddVocabCard={handleAddVocabCard}
+                onToggleCardMastered={handleToggleCardMastered}
+                onDeleteVocabCard={handleDeleteVocabCard}
+                onShuffleCards={handleShuffleCards}
+              />
+            ) : null}
           </section>
         </div>
       )}
