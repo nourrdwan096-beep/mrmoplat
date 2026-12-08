@@ -1,5 +1,6 @@
 export const SESSION_COOKIE_NAME = 'mr_radwan_session';
 export const MASTER_COOKIE_NAME = 'mr_radwan_master_session';
+export const DEVICE_BAN_COOKIE_NAME = 'mr_radwan_hw_ban';
 
 export interface SessionUserPayload {
   id: string;
@@ -174,6 +175,7 @@ export interface DocumentAccessPayload {
   itemId: string;
   courseId: string;
   userId: string;
+  uaHash?: string;
   exp: number;
 }
 
@@ -181,6 +183,7 @@ export async function signDocumentAccessToken(params: {
   itemId: string;
   courseId: string;
   userId: string;
+  uaHash?: string;
   ttlMs?: number;
 }): Promise<string> {
   const enc = new TextEncoder();
@@ -189,7 +192,8 @@ export async function signDocumentAccessToken(params: {
     itemId: params.itemId,
     courseId: params.courseId,
     userId: params.userId,
-    exp: Date.now() + (params.ttlMs || 1000 * 60 * 60 * 6), // 6 hours
+    uaHash: params.uaHash || undefined,
+    exp: Date.now() + (params.ttlMs || 1000 * 60 * 20), // Short-lived 20 minutes
   };
   const payloadB64 = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
   const key = await importHmacKey();
@@ -231,6 +235,69 @@ export async function verifyDocumentAccessToken(
     ) {
       return null;
     }
+    if (Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export interface DeviceBanPayload {
+  purpose: 'hardware_device_ban';
+  serial: string;
+  fingerprint: string;
+  reason: string;
+  bannedAt: string;
+  exp: number;
+}
+
+export async function signDeviceBanPayload(params: {
+  serial: string;
+  fingerprint: string;
+  reason: string;
+  bannedAt?: string;
+}): Promise<string> {
+  const enc = new TextEncoder();
+  const payload: DeviceBanPayload = {
+    purpose: 'hardware_device_ban',
+    serial: params.serial.slice(0, 64),
+    fingerprint: params.fingerprint.slice(0, 128),
+    reason: params.reason.slice(0, 300),
+    bannedAt: params.bannedAt || new Date().toISOString(),
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 365 * 5, // 5 years persistent lock
+  };
+  const payloadB64 = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
+  const key = await importHmacKey();
+  if (!key) {
+    throw new Error('Server signing secret is not configured');
+  }
+  const signatureBuffer = await globalThis.crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
+  const sigB64 = bytesToBase64Url(new Uint8Array(signatureBuffer));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyDeviceBanToken(
+  token: string | undefined | null
+): Promise<DeviceBanPayload | null> {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  try {
+    const enc = new TextEncoder();
+    const key = await importHmacKey();
+    if (!key) return null;
+    const sigBytes = base64UrlToBytes(sigB64);
+    const sigArrayBuffer = new Uint8Array(sigBytes).buffer;
+    const isValid = await globalThis.crypto.subtle.verify('HMAC', key, sigArrayBuffer, enc.encode(payloadB64));
+    if (!isValid) return null;
+
+    const json = new TextDecoder().decode(base64UrlToBytes(payloadB64));
+    const parsed = JSON.parse(json) as DeviceBanPayload;
+    if (parsed?.purpose !== 'hardware_device_ban' || !parsed.exp) return null;
     if (Date.now() > parsed.exp) return null;
     return parsed;
   } catch {

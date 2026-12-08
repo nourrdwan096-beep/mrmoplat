@@ -13,6 +13,8 @@ import {
   hasAnyAssistantStudentAccess,
   setServerSessionCookie,
   clearServerSessionCookie,
+  setHardwareBanCookieServer,
+  clearHardwareBanCookieServer,
   verifyTeacherCredentialsServer,
   isTeacherClaimNeededServer,
   claimTeacherPasswordServer,
@@ -24,12 +26,17 @@ import {
   revokeUserSessionsServer,
 } from '@/lib/serverAuth';
 import {
+  applyAdaptiveTarpit,
   checkAndConsumeRateLimit,
   getClientIpAddress,
+  getPlatformSecurityModeServer,
   isValidUuid,
+  recordIntrusionSignal,
   recordSecurityAlert,
+  resetAdaptiveTarpit,
   resetRateLimitBucket,
 } from '@/lib/securityGuard';
+import { verifyPowSubmission } from '@/lib/powServer';
 import { normalizeAssistantPermissions } from '@/lib/assistantPermissions';
 import { dispatchPushSafely, sendPushToStaff, sendPushToUsers } from '@/lib/webPushServer';
 
@@ -1233,6 +1240,7 @@ async function collectStudentAllFingerprints(studentId: string, profilePrimaryFp
     if (d.device_fingerprint) fps.add(d.device_fingerprint);
     const meta = parseStoredDeviceMeta(d.browser_info);
     if (meta.hardwareCoreId) fps.add(meta.hardwareCoreId);
+    if (meta.deviceSerial) fps.add(meta.deviceSerial);
     (meta.candidateFingerprints || []).forEach((f) => fps.add(f));
   });
 
@@ -1762,7 +1770,12 @@ export async function loginAction(
   emailOrPhone: string, 
   pass: string, 
   deviceFingerprint?: string,
-  deviceInfo?: IncomingHardwareContext
+  deviceInfo?: IncomingHardwareContext,
+  securityMeta?: {
+    hpField?: string;
+    powProof?: { token: string; solutionNonce: string } | null;
+    hardwareSignature?: string;
+  }
 ) {
   try {
     const rawIdentifier = (emailOrPhone || '').trim();
@@ -1771,6 +1784,62 @@ export async function loginAction(
     const cleanPhone = cleanEgyptianPhone(normalizedIdentifier);
     const cleanPass = (pass || '').trim();
     const cleanFp = (deviceFingerprint || '').trim();
+
+    // Silent Honeypot Check (only bots fill invisible trap fields; never blocks Teacher email)
+    if (securityMeta?.hpField && securityMeta.hpField.trim().length > 0 && !isTeacherEmail(cleanEmail)) {
+      const trapBan = await recordIntrusionSignal({
+        signal: 'HONEYPOT_TRAP',
+        reason: 'تم رصد أتمتة وحقن حقول خفية أثناء محاولة تسجيل الدخول',
+        actorName: rawIdentifier || 'bot',
+        device: {
+          primaryFingerprint: cleanFp,
+          hardwareSignature: securityMeta?.hardwareSignature,
+          deviceSerial: deviceInfo?.deviceSerial,
+          hardwareCoreId: deviceInfo?.hardwareCoreId,
+        },
+      });
+      if (trapBan.autoBanned) {
+        await setHardwareBanCookieServer({
+          serial: trapBan.serial || deviceInfo?.deviceSerial || 'SN-SEC-TRAP',
+          fingerprint: cleanFp || trapBan.serial || 'TRAP',
+          reason: 'تم رصد نشاط أتمتة واختراق غير مصرح به.',
+        });
+      }
+      return {
+        success: false,
+        isBanned: trapBan.autoBanned,
+        message: 'تم رفض الطلب وحظر الجهاز لأسباب أمنية.',
+      };
+    }
+
+    if (securityMeta?.powProof && !isTeacherEmail(cleanEmail)) {
+      const powCheck = verifyPowSubmission(securityMeta.powProof, 'login');
+      if (powCheck.forged) {
+        const forgeRes = await recordIntrusionSignal({
+          signal: 'FORGED_TOKEN_TAMPER',
+          reason: 'محاولة تمرير توقيع أمان مزور في طلب تسجيل الدخول',
+          actorName: rawIdentifier || 'tamper',
+          device: {
+            primaryFingerprint: cleanFp,
+            hardwareSignature: securityMeta?.hardwareSignature,
+            deviceSerial: deviceInfo?.deviceSerial,
+            hardwareCoreId: deviceInfo?.hardwareCoreId,
+          },
+        });
+        if (forgeRes.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: forgeRes.serial || deviceInfo?.deviceSerial || 'SN-SEC-FORGE',
+            fingerprint: cleanFp || forgeRes.serial || 'FORGE',
+            reason: 'محاولات متكررة لتزوير التوقيعات الأمنية.',
+          });
+        }
+        return {
+          success: false,
+          isBanned: forgeRes.autoBanned,
+          message: 'تعذر التحقق الأمني من الطلب. يرجى تحديث الصفحة والمحاولة مجدداً.',
+        };
+      }
+    }
     
     if (!rawIdentifier || !cleanPass) {
       return { success: false, message: 'الرجاء إدخال البريد الإلكتروني أو رقم الهاتف وكلمة المرور' };
@@ -1814,6 +1883,9 @@ export async function loginAction(
       if (await verifyTeacherCredentialsServer(cleanEmail, cleanPass)) {
         resetRateLimitBucket('login_ip', ip);
         resetRateLimitBucket('login_ident', identKey);
+        resetAdaptiveTarpit('login', identKey);
+        resetAdaptiveTarpit('login_ip', ip);
+        await clearHardwareBanCookieServer().catch(() => {});
         const teacherProfile = getTeacherProfilePayload();
         await setServerSessionCookie({
           id: teacherProfile.id,
@@ -1835,7 +1907,30 @@ export async function loginAction(
           message: 'حساب المعلم غير مهيأ بكلمة مرور بعد؛ أكّد كلمة المرور أدناه لتعيينها لأول مرة بأمان.',
         };
       }
+      await applyAdaptiveTarpit('login', identKey);
       return { success: false, message: 'كلمة المرور غير صحيحة لحساب المعلم.' };
+    }
+
+    // Check strict high-entropy device ban before authenticating student/visitor
+    const strictCheckFps = filterValidFingerprints([
+      cleanFp,
+      securityMeta?.hardwareSignature || '',
+      deviceInfo?.deviceSerial || '',
+    ]);
+    if (strictCheckFps.length > 0) {
+      const hwBanCheck = await isDeviceBannedServer(strictCheckFps);
+      if (hwBanCheck.banned) {
+        await setHardwareBanCookieServer({
+          serial: deviceInfo?.deviceSerial || strictCheckFps[0],
+          fingerprint: cleanFp || strictCheckFps[0],
+          reason: hwBanCheck.reason || 'هذا الجهاز محظور نهائياً من دخول المنصة.',
+        });
+        return {
+          success: false,
+          isBanned: true,
+          message: hwBanCheck.reason || 'هذا الجهاز محظور نهائياً من دخول المنصة.',
+        };
+      }
     }
 
     // Lookup user: support email (case-insensitive) or Egyptian phone number
@@ -1898,6 +1993,7 @@ export async function loginAction(
     }
 
     if (!user) {
+      await applyAdaptiveTarpit('login', identKey);
       return { success: false, message: 'بيانات الدخول غير مسجلة بالمنصة. يرجى التأكد من البريد أو رقم الهاتف أو إنشاء حساب جديد للطلاب.' };
     }
 
@@ -1952,11 +2048,15 @@ export async function loginAction(
     }
 
     if (!isPasswordValid) {
+      await applyAdaptiveTarpit('login', identKey);
       return {
         success: false,
         message: 'كلمة المرور غير صحيحة. يرجى التأكد من كلمة المرور وإعادة المحاولة، أو الضغط على "نسيت كلمة المرور؟" لطلب استعادتها بأمان.',
       };
     }
+
+    resetAdaptiveTarpit('login', identKey);
+    resetAdaptiveTarpit('login_ip', ip);
 
     // Special Handling for Assistant Role
     if (user.role === 'assistant') {
@@ -2206,6 +2306,7 @@ export async function verifyOtpAction(studentId: string, otp: string) {
     if (user.whatsapp_otp && cleanOtp && user.whatsapp_otp === cleanOtp) {
       resetRateLimitBucket('otp_verify_student', studentId);
       resetRateLimitBucket('otp_verify_ip', ip);
+      resetAdaptiveTarpit('otp', studentId);
       // Mark as verified and clear OTP secret so it cannot be reused
       await supabaseAdmin
         .from('profiles')
@@ -2239,6 +2340,7 @@ export async function verifyOtpAction(studentId: string, otp: string) {
       };
     }
     
+    await applyAdaptiveTarpit('otp', studentId);
     return { success: false, message: 'رمز التفعيل غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' };
   } catch {
     return { success: false, message: 'حدث خطأ أثناء التحقق' };
@@ -2247,6 +2349,62 @@ export async function verifyOtpAction(studentId: string, otp: string) {
 
 export async function registerStudentAction(studentData: any) {
   try {
+    // 0. Honeypot trap check
+    if (typeof studentData?.hpField === 'string' && studentData.hpField.trim().length > 0) {
+      const trapBan = await recordIntrusionSignal({
+        signal: 'HONEYPOT_TRAP',
+        reason: 'محاولة تسجيل آلية عبر ملء حقول الفخ الأمني المخفية',
+        actorName: String(studentData?.email || studentData?.phone || 'bot'),
+        device: {
+          primaryFingerprint: studentData?.deviceFingerprint,
+          hardwareSignature: studentData?.hardwareSignature,
+          deviceSerial: studentData?.deviceInfo?.deviceSerial,
+          hardwareCoreId: studentData?.deviceInfo?.hardwareCoreId,
+        },
+      });
+      if (trapBan.autoBanned) {
+        await setHardwareBanCookieServer({
+          serial: trapBan.serial || 'SN-SEC-REG-TRAP',
+          fingerprint: String(studentData?.deviceFingerprint || trapBan.serial || 'REG_TRAP'),
+          reason: 'رصد محاولة تسجيل آلية مخالفة عبر الفخ الأمني.',
+        });
+      }
+      return {
+        success: false,
+        isBanned: trapBan.autoBanned,
+        error: 'تم رفض طلب التسجيل وحظر الجهاز لأسباب أمنية.',
+      };
+    }
+
+    // 0b. Check Emergency Lockdown Mode configured by Teacher
+    const secMode = await getPlatformSecurityModeServer();
+    if (secMode.lockdownEnabled) {
+      return {
+        success: false,
+        error: 'التسجيل الجديد متوقف مؤقتاً في وضع الحماية القصوى للمنصة. يرجى المحاولة لاحقاً أو التواصل مع إدارة مستر محمد رضوان.',
+      };
+    }
+
+    if (studentData?.powProof) {
+      const powCheck = verifyPowSubmission(studentData.powProof, 'register');
+      if (powCheck.forged) {
+        await recordIntrusionSignal({
+          signal: 'FORGED_TOKEN_TAMPER',
+          reason: 'توقيع أمان مزور أثناء محاولة إنشاء حساب طالب',
+          actorName: String(studentData?.email || studentData?.phone || 'tamper'),
+          device: {
+            primaryFingerprint: studentData?.deviceFingerprint,
+            hardwareSignature: studentData?.hardwareSignature,
+            deviceSerial: studentData?.deviceInfo?.deviceSerial,
+          },
+        });
+        return {
+          success: false,
+          error: 'فشل التحقق الأمني من الطلب. يرجى تحديث الصفحة والمحاولة مرة أخرى.',
+        };
+      }
+    }
+
     const ip = await getClientIpAddress();
     const regRate = await checkAndConsumeRateLimit({
       scope: 'register_ip',
@@ -2277,6 +2435,7 @@ export async function registerStudentAction(studentData: any) {
     const allFps = filterValidFingerprints([
       fingerprint,
       studentData.hardwareSignature,
+      devInfo?.deviceSerial,
       devInfo?.hardwareCoreId,
       ...candidateFps,
     ]);

@@ -1,7 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/sessionCrypto';
+import {
+  DEVICE_BAN_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  verifyDeviceBanToken,
+  verifySessionToken,
+} from '@/lib/sessionCrypto';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+const SCANNER_TRAP_PATHS = [
+  '/.env',
+  '/.git',
+  '/wp-login.php',
+  '/wp-admin',
+  '/phpmyadmin',
+  '/xmlrpc.php',
+  '/config.php',
+  '/api/v1/admin/export-db',
+  '/api/admin/dump',
+];
+
+function isScannerTrapPath(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  return SCANNER_TRAP_PATHS.some((p) => lower === p || lower.startsWith(`${p}/`));
+}
 
 function hasSuspiciousRequestPath(req: NextRequest): boolean {
   if (req.url.length > 2048 || req.nextUrl.pathname.length > 512) {
@@ -63,9 +85,26 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
   return res;
 }
 
+async function resolveSessionFromReq(req: NextRequest) {
+  const tokens = req.cookies.getAll(SESSION_COOKIE_NAME).map((c) => c.value).filter(Boolean);
+  let session = null;
+  for (const t of tokens) {
+    const candidate = await verifySessionToken(t);
+    if (candidate && (!session || (candidate.iat || 0) >= (session.iat || 0))) {
+      session = candidate;
+    }
+  }
+  return session;
+}
+
 export async function middleware(req: NextRequest) {
   try {
     const { pathname, search } = req.nextUrl;
+
+    if (isScannerTrapPath(pathname)) {
+      const trapUrl = new URL('/api/security/trap', req.url);
+      return applySecurityHeaders(NextResponse.rewrite(trapUrl));
+    }
 
     if (hasSuspiciousRequestPath(req)) {
       return applySecurityHeaders(
@@ -76,6 +115,13 @@ export async function middleware(req: NextRequest) {
       );
     }
 
+    const session = await resolveSessionFromReq(req);
+    const isTeacherUser = Boolean(session && (session.role === 'teacher' || session.role === 'super_admin'));
+
+    // Edge Hardware Ban Cookie Enforcement (NEVER locks out verified Teacher)
+    const banToken = req.cookies.get(DEVICE_BAN_COOKIE_NAME)?.value;
+    const isBanCookieValid = !isTeacherUser && Boolean(banToken && (await verifyDeviceBanToken(banToken)));
+
     if (pathname.startsWith('/api/')) {
       if (isApiCrossOriginMutation(req)) {
         return applySecurityHeaders(
@@ -85,6 +131,26 @@ export async function middleware(req: NextRequest) {
           )
         );
       }
+
+      if (
+        isBanCookieValid &&
+        !pathname.startsWith('/api/security/device-guard') &&
+        !pathname.startsWith('/api/auth/logout') &&
+        !pathname.startsWith('/api/security/trap')
+      ) {
+        return applySecurityHeaders(
+          NextResponse.json(
+            {
+              success: false,
+              banned: true,
+              code: 'DEVICE_BANNED',
+              message: 'تم حظر هذا الجهاز نهائياً من دخول المنصة.',
+            },
+            { status: 403 }
+          )
+        );
+      }
+
       return applySecurityHeaders(NextResponse.next());
     }
 
@@ -95,15 +161,6 @@ export async function middleware(req: NextRequest) {
 
     if (!isTeacherRoute && !isAssistantRoute && !isStudentRoute && !isWatchRoute) {
       return NextResponse.next();
-    }
-
-    const tokens = req.cookies.getAll(SESSION_COOKIE_NAME).map((c) => c.value).filter(Boolean);
-    let session = null;
-    for (const t of tokens) {
-      const candidate = await verifySessionToken(t);
-      if (candidate && (!session || (candidate.iat || 0) >= (session.iat || 0))) {
-        session = candidate;
-      }
     }
 
     if (!session) {
@@ -146,5 +203,18 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/teacher/:path*', '/assistant/:path*', '/student/:path*', '/watch/:path*', '/api/:path*'],
+  matcher: [
+    '/teacher/:path*',
+    '/assistant/:path*',
+    '/student/:path*',
+    '/watch/:path*',
+    '/api/:path*',
+    '/.env',
+    '/.git/:path*',
+    '/wp-login.php',
+    '/wp-admin/:path*',
+    '/phpmyadmin/:path*',
+    '/xmlrpc.php',
+    '/config.php',
+  ],
 };

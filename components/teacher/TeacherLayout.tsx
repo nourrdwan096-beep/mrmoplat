@@ -16,7 +16,8 @@ import {
   LogOut,
   Menu,
   X,
-  MessageSquare
+  MessageSquare,
+  ShieldAlert
 } from 'lucide-react';
 import ThemeToggle from '@/components/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
@@ -32,6 +33,7 @@ const SIDEBAR_LINKS = [
   { href: '/teacher/announcements', label: 'الإعلانات', icon: Megaphone },
   { href: '/teacher/notes', label: 'الملاحظات والجدول', icon: CalendarDays },
   { href: '/teacher/revenue', label: 'الإيرادات', icon: Wallet },
+  { href: '/teacher/security', label: 'رادار الأمان والحماية', icon: ShieldAlert },
 ];
 
 export function TeacherLayout({ children }: { children: React.ReactNode }) {

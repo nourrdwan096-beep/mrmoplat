@@ -7,6 +7,7 @@ import {
   requireStudentOrStaffSession,
   canAssistantAccessCoursePerm,
   canAssistantAccessAnyCoursePerm,
+  setHardwareBanCookieServer,
 } from '@/lib/serverAuth';
 import { getItemTypePermissionKey } from '@/lib/assistantPermissions';
 import { signHonorCertificate, verifyHonorCertificateCode } from '@/lib/certificateCrypto';
@@ -14,9 +15,11 @@ import { signDocumentAccessToken } from '@/lib/sessionCrypto';
 import { deobfuscateVideoIdentifier, extractCleanVideoId } from '@/lib/videoService';
 import {
   checkAndConsumeRateLimit,
+  getRequestRiskSignals,
   isSafeHttpOrRelativeUrl,
   isValidUuid,
   pickAllowedFields,
+  recordIntrusionSignal,
   recordSecurityAlert,
 } from '@/lib/securityGuard';
 
@@ -110,10 +113,12 @@ async function maskProtectedDocUrl(
   if (rawUrl.startsWith('idb://')) return rawUrl;
   if (!session?.id || !isValidUuid(itemId) || !isValidUuid(courseId)) return '';
   try {
+    const { uaHash } = await getRequestRiskSignals().catch(() => ({ uaHash: undefined }));
     const token = await signDocumentAccessToken({
       itemId,
       courseId,
       userId: session.id,
+      uaHash,
     });
     return `/api/documents/access?token=${encodeURIComponent(token)}`;
   } catch {
@@ -1302,9 +1307,32 @@ export async function fetchQuestionsServer(itemId: string): Promise<any[]> {
 // STRICT SECURITY: Student-facing question fetcher that STRIPS all answers, ideal answers, and explanations
 export async function fetchSecuredStudentQuestionsServer(itemId: string): Promise<any[]> {
   try {
-    if (!isValidUuid(itemId)) return [];
     const session = await getServerSession();
+    if (!isValidUuid(itemId)) {
+      const rawItemId = itemId as unknown;
+      if (session && !session.isStaff && typeof rawItemId === 'string' && rawItemId.trim()) {
+        const intr = await recordIntrusionSignal({
+          signal: 'EXAM_TAMPER_PROBE',
+          reason: 'إرسال معرف تقييم غير صالح أثناء طلب أسئلة الامتحان',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-EXAMBAN',
+            fingerprint: intr.serial || session.id,
+            reason: 'محاولة تلاعب متكرر بمعرفات الامتحانات',
+          }).catch(() => {});
+        }
+      }
+      return [];
+    }
     if (!session) return [];
+
+    if (!session.isStaff && session.status === 'banned') {
+      return [];
+    }
 
     const rl = await checkAndConsumeRateLimit({
       scope: 'quiz_fetch',
@@ -1318,7 +1346,23 @@ export async function fetchSecuredStudentQuestionsServer(itemId: string): Promis
       actorName: session.fullName,
       actorRole: session.role,
     });
-    if (!rl.allowed) return [];
+    if (!rl.allowed) {
+      const intr = await recordIntrusionSignal({
+        signal: 'SCRAPING_BURST_AFTER_429',
+        reason: 'سحب متكرر ومكثف لأسئلة الامتحانات بعد تجاوز الحد الآمن',
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+      }).catch(() => ({ autoBanned: false, serial: '' }));
+      if (intr.autoBanned) {
+        await setHardwareBanCookieServer({
+          serial: intr.serial || 'SN-MR-SCRAPE',
+          fingerprint: intr.serial || session.id,
+          reason: 'سحب آلي لأسئلة الامتحانات والواجبات',
+        }).catch(() => {});
+      }
+      return [];
+    }
 
     const { data: itemMeta } = await supabaseAdmin
       .from('unit_items')
@@ -1656,10 +1700,41 @@ export async function submitAndGradeExamServer(payload: {
       };
     }
 
+    if (!session.isStaff && session.status === 'banned') {
+      return {
+        success: false,
+        totalPoints: 0,
+        earnedPoints: 0,
+        percentage: 0,
+        isPassed: false,
+        attemptsCount: 0,
+        maxExamAttempts: 3,
+        isExhausted: false,
+        questionResults: {},
+        error: 'تم حظر هذا الحساب والجهاز من الوصول إلى الامتحانات.',
+      };
+    }
+
     const { itemId, answers, isSecurityTerminated } = payload;
     const studentId = session.isStaff ? payload.studentId : session.id;
 
     if (!isValidUuid(itemId) || !isValidUuid(studentId)) {
+      if (!session.isStaff) {
+        const intr = await recordIntrusionSignal({
+          signal: 'EXAM_TAMPER_PROBE',
+          reason: 'إرسال معرفات مزورة أو غير صالحة إلى محرك تصحيح الامتحانات',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-EXAMBAN',
+            fingerprint: intr.serial || session.id,
+            reason: 'تلاعب متكرر بنظام تسليم الامتحانات',
+          }).catch(() => {});
+        }
+      }
       return {
         success: false,
         totalPoints: 0,
@@ -1687,6 +1762,22 @@ export async function submitAndGradeExamServer(payload: {
       actorRole: session.role,
     });
     if (!submitRate.allowed) {
+      if (!session.isStaff) {
+        const intr = await recordIntrusionSignal({
+          signal: 'SCRAPING_BURST_AFTER_429',
+          reason: 'تكرار محاولات تسليم الامتحان بشكل آلي متجاوزاً الحد الأمني',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-EXAMBAN',
+            fingerprint: intr.serial || session.id,
+            reason: 'إرسال آلي مكثف على نموذج تسليم الامتحان',
+          }).catch(() => {});
+        }
+      }
       return {
         success: false,
         totalPoints: 0,
@@ -1790,8 +1881,8 @@ export async function submitAndGradeExamServer(payload: {
       };
     }
 
-    // Authoritative Server-Side Exam Timer Verification (with generous 3-minute network grace window)
-    if (!session.isStaff && itemData.item_type === 'exam' && Number(itemData.duration_minutes) > 0 && !isSecurityTerminated) {
+    // Authoritative Server-Side Exam Timer & Speed Anomaly Verification
+    if (!session.isStaff && itemData.item_type === 'exam' && !isSecurityTerminated) {
       try {
         const expectedAttemptNum = currentAttempts + 1;
         const { data: timerLogs } = await supabaseAdmin
@@ -1806,22 +1897,31 @@ export async function submitAndGradeExamServer(payload: {
         const matchingStart = (timerLogs || []).find(
           (l: any) => Number(l?.details?.attemptNumber) === expectedAttemptNum && Number(l?.details?.startedAtMs) > 0
         );
-        if (matchingStart?.details?.startedAtMs) {
+        const serverElapsedMs = matchingStart?.details?.startedAtMs
+          ? Date.now() - Number(matchingStart.details.startedAtMs)
+          : null;
+
+        if (Number(itemData.duration_minutes) > 0 && serverElapsedMs !== null) {
           const allowedWindowMs = (Number(itemData.duration_minutes) * 60 + 180) * 1000;
-          const elapsedMs = Date.now() - Number(matchingStart.details.startedAtMs);
-          if (elapsedMs > allowedWindowMs) {
-            await recordSecurityAlert({
-              actionType: 'EXAM_TIMER_TAMPER_ATTEMPT',
-              title: `محاولة تسليم امتحان بعد انتهاء الوقت الفعلي (${itemData.title || itemId})`,
+          if (serverElapsedMs > allowedWindowMs) {
+            const intr = await recordIntrusionSignal({
+              signal: 'EXAM_TAMPER_PROBE',
+              reason: `محاولة تسليم امتحان بعد انتهاء الوقت الفعلي على الخادم (${itemData.title || itemId})`,
               actorId: session.id,
               actorName: session.fullName,
               actorRole: session.role,
-              targetId: itemId,
-              details: {
+              metadata: {
                 durationMinutes: Number(itemData.duration_minutes),
-                elapsedMinutes: Math.round(elapsedMs / 60000),
+                elapsedMinutes: Math.round(serverElapsedMs / 60000),
               },
-            });
+            }).catch(() => ({ autoBanned: false, serial: '' }));
+            if (intr.autoBanned) {
+              await setHardwareBanCookieServer({
+                serial: intr.serial || 'SN-MR-EXAMBAN',
+                fingerprint: intr.serial || session.id,
+                reason: 'تلاعب متكرر بمؤقت الامتحانات الرسمي',
+              }).catch(() => {});
+            }
             return {
               success: false,
               totalPoints: 0,
@@ -1835,6 +1935,36 @@ export async function submitAndGradeExamServer(payload: {
               error: 'انتهى الوقت الرسمي المعتمد على الخادم لتسليم هذا الامتحان.',
             };
           }
+        }
+
+        // Bot-Speed Anomaly Detection: logs high-severity alert if 8+ answers submitted under 3.5 seconds (never bans student!)
+        const answeredCount =
+          Object.keys(answers?.mcqAnswers || {}).length +
+          Object.keys(answers?.multiSelectAnswers || {}).length +
+          Object.keys(answers?.wordBankAnswers || {}).length +
+          Object.keys(answers?.textAnswers || {}).length;
+        const measuredMs =
+          serverElapsedMs !== null
+            ? serverElapsedMs
+            : typeof payload.timeSpentSeconds === 'number'
+            ? payload.timeSpentSeconds * 1000
+            : null;
+
+        if (answeredCount >= 8 && measuredMs !== null && measuredMs >= 0 && measuredMs < 3500) {
+          await recordSecurityAlert({
+            actionType: 'EXAM_ANOMALY_FAST_SUBMIT',
+            title: `تسليم امتحان بسرعة فائقة مريبة (${answeredCount} أسئلة في ${(measuredMs / 1000).toFixed(1)}ث)`,
+            actorId: session.id,
+            actorName: session.fullName,
+            actorRole: session.role,
+            targetId: itemId,
+            severity: 'high',
+            details: {
+              answeredCount,
+              elapsedMs: measuredMs,
+              itemTitle: itemData.title || '',
+            },
+          });
         }
       } catch {}
     }
@@ -2505,6 +2635,15 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
     const { itemId, questionId, chosenAnswer } = payload;
 
     if (!isValidUuid(itemId) || !isValidUuid(questionId)) {
+      if (!session.isStaff) {
+        await recordIntrusionSignal({
+          signal: 'EXAM_TAMPER_PROBE',
+          reason: 'إرسال معرفات مزورة لفحص إجابات الأسئلة',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+        }).catch(() => {});
+      }
       return { success: false, isCorrect: false, earnedPoints: 0, maxPoints: 1 };
     }
 
@@ -2532,6 +2671,23 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
 
     // STRICT ANTI-ORACLE INVARIANT: Interactive answer verification is ONLY allowed for HOMEWORK, NEVER for EXAMS!
     if (!itemMeta || itemMeta.item_type !== 'homework') {
+      if (!session.isStaff && itemMeta?.item_type === 'exam') {
+        const intr = await recordIntrusionSignal({
+          signal: 'EXAM_TAMPER_PROBE',
+          reason: 'محاولة قرصنة وفحص إجابات امتحان عبر واجهة فحص الواجب (Anti-Oracle Trap)',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+          metadata: { itemId, questionId },
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-ORACLE',
+            fingerprint: intr.serial || session.id,
+            reason: 'محاولة كشف إجابات الامتحان عبر ثغرة فحص الواجب',
+          }).catch(() => {});
+        }
+      }
       return { success: false, isCorrect: false, earnedPoints: 0, maxPoints: 1 };
     }
 

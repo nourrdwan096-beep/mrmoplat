@@ -378,3 +378,347 @@ export async function recordSecurityAlert(params: {
     // Never break primary flow on audit telemetry error
   }
 }
+
+// =========================================================================
+// SILENT ADAPTIVE TARPIT (Slows down brute-force attackers without hurting users)
+// =========================================================================
+interface TarpitEntry {
+  failures: number;
+  updatedAt: number;
+}
+const tarpitStore = new Map<string, TarpitEntry>();
+const MAX_TARPIT_KEYS = 5000;
+
+function pruneTarpitStore(now: number) {
+  if (tarpitStore.size < MAX_TARPIT_KEYS) return;
+  for (const [k, v] of tarpitStore.entries()) {
+    if (now - v.updatedAt > 20 * 60 * 1000) {
+      tarpitStore.delete(k);
+    }
+  }
+}
+
+export async function applyAdaptiveTarpit(scope: string, identifier: string): Promise<number> {
+  const now = Date.now();
+  pruneTarpitStore(now);
+  const cleanId = (identifier || 'anonymous').trim().toLowerCase().slice(0, 120);
+  const key = `${scope}:${cleanId}`;
+  const prev = tarpitStore.get(key);
+  const failures = prev && now - prev.updatedAt < 15 * 60 * 1000 ? prev.failures + 1 : 1;
+  tarpitStore.set(key, { failures, updatedAt: now });
+
+  // Grace for first 2 honest mistakes -> 0ms delay!
+  if (failures <= 2) return 0;
+
+  // Exponential backoff capped at 5500ms so legitimate servers don't time out while attacker tools stall
+  const delayMs = Math.min(5500, Math.round(700 * Math.pow(1.85, failures - 3)));
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  return delayMs;
+}
+
+export function resetAdaptiveTarpit(scope: string, identifier: string): void {
+  const cleanId = (identifier || 'anonymous').trim().toLowerCase().slice(0, 120);
+  tarpitStore.delete(`${scope}:${cleanId}`);
+}
+
+// =========================================================================
+// WEIGHTED INTRUSION SCORING & AUTOMATIC HARDWARE BAN ENGINE
+// Strictly exempts Teacher & Staff and never penalizes normal student mistakes.
+// =========================================================================
+export type IntrusionSignalType =
+  | 'HONEYPOT_TRAP'
+  | 'FORGED_TOKEN_TAMPER'
+  | 'CROSS_USER_TOKEN_THEFT'
+  | 'MALICIOUS_PAYLOAD_PROBE'
+  | 'EXAM_TAMPER_PROBE'
+  | 'SCRAPING_BURST_AFTER_429';
+
+const SIGNAL_WEIGHTS: Record<IntrusionSignalType, number> = {
+  HONEYPOT_TRAP: 100,
+  FORGED_TOKEN_TAMPER: 50,
+  CROSS_USER_TOKEN_THEFT: 55,
+  MALICIOUS_PAYLOAD_PROBE: 55,
+  EXAM_TAMPER_PROBE: 60,
+  SCRAPING_BURST_AFTER_429: 45,
+};
+
+interface IntrusionBucket {
+  score: number;
+  events: string[];
+  updatedAt: number;
+}
+const intrusionStore = new Map<string, IntrusionBucket>();
+const TEACHER_ROOT_ID = 'a0000000-0000-4000-8000-000000000001';
+
+export interface DeviceHardwareBanCandidate {
+  primaryFingerprint?: string | null;
+  hardwareSignature?: string | null;
+  deviceSerial?: string | null;
+  hardwareCoreId?: string | null;
+}
+
+function collectStrictBanFingerprints(device?: DeviceHardwareBanCandidate): string[] {
+  if (!device) return [];
+  const out = new Set<string>();
+  const addSafe = (v?: string | null) => {
+    const clean = typeof v === 'string' ? v.trim() : '';
+    if (!clean || clean === 'SERVER' || clean === 'SERVER_ENVIRONMENT') return;
+    if (/^DEV-(MOBILE|DESKTOP|TABLET)-(ANDROID|WINDOWS|IOS|LINUX|OTHER)-\d+X\d+/i.test(clean)) return;
+    if (clean.length >= 6 && clean.length <= 160) {
+      out.add(clean);
+    }
+  };
+  addSafe(device.primaryFingerprint);
+  addSafe(device.hardwareSignature);
+  addSafe(device.deviceSerial);
+  // Only include low-entropy hardwareCoreId if no high-entropy identifier exists
+  if (out.size === 0) {
+    addSafe(device.hardwareCoreId);
+  }
+  return Array.from(out);
+}
+
+export async function banDeviceHardwareServer(params: {
+  reason: string;
+  device?: DeviceHardwareBanCandidate;
+  actorId?: string | null;
+  actorName?: string | null;
+  actorRole?: 'student' | 'assistant' | 'teacher' | 'super_admin' | null;
+  bannedBy?: string | null;
+  req?: NextRequest | Request;
+  metadata?: Record<string, unknown>;
+  isAutoIntrusion?: boolean;
+}): Promise<{ banned: boolean; serial: string; fingerprints: string[] }> {
+  // Never ban Teacher or Staff
+  if (
+    params.actorId === TEACHER_ROOT_ID ||
+    params.actorRole === 'teacher' ||
+    params.actorRole === 'super_admin' ||
+    params.actorRole === 'assistant'
+  ) {
+    return { banned: false, serial: '', fingerprints: [] };
+  }
+
+  const { ip, uaHash } = await getRequestRiskSignals(params.req);
+  const fps = collectStrictBanFingerprints(params.device);
+  const fallbackSerial =
+    params.device?.deviceSerial && params.device.deviceSerial.trim()
+      ? params.device.deviceSerial.trim()
+      : `SN-SEC-${uaHash.toUpperCase()}`;
+
+  if (!fps.includes(fallbackSerial)) {
+    fps.push(fallbackSerial);
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanReason = sanitizePlainText(params.reason, 280) || 'تم حظر الجهاز نهائياً لرصد نشاط اختراق أو سحب بيانات غير مصرح به.';
+
+  try {
+    const banRows = fps.map((fp) => ({
+      device_fingerprint: fp,
+      ip_address: ip !== 'unknown' ? ip.slice(0, 48) : null,
+      user_agent: uaHash,
+      reason: cleanReason,
+      banned_by: normalizeUuid(params.bannedBy),
+      created_at: nowIso,
+    }));
+
+    await supabaseAdmin
+      .from('banned_devices')
+      .upsert(banRows, { onConflict: 'device_fingerprint' });
+  } catch {
+    // Retry minimal schema columns if optional columns differ
+    try {
+      const minimalRows = fps.map((fp) => ({
+        device_fingerprint: fp,
+        reason: cleanReason,
+      }));
+      await supabaseAdmin
+        .from('banned_devices')
+        .upsert(minimalRows, { onConflict: 'device_fingerprint' });
+    } catch {}
+  }
+
+  // If linked to an unprivileged student id during an unmistakable automated intrusion, revoke sessions
+  if (params.actorId && isValidUuid(params.actorId) && params.actorId !== TEACHER_ROOT_ID) {
+    try {
+      const { revokeUserSessionsServer } = await import('@/lib/serverAuth');
+      await revokeUserSessionsServer(params.actorId);
+    } catch {}
+  }
+
+  await recordSecurityAlert({
+    actionType: params.isAutoIntrusion ? 'AUTO_DEVICE_HARDWARE_BAN' : 'MANUAL_DEVICE_HARDWARE_BAN',
+    title: params.isAutoIntrusion
+      ? `حظر تلقائي نهائي لجهاز مهاجم (${fallbackSerial})`
+      : `حظر جهاز يدوياً من الإدارة (${fallbackSerial})`,
+    actorId: params.actorId || null,
+    actorName: params.actorName || fallbackSerial,
+    actorRole: params.actorRole || null,
+    severity: 'critical',
+    details: {
+      serial: fallbackSerial,
+      fingerprints: fps,
+      reason: cleanReason,
+      autoBan: Boolean(params.isAutoIntrusion),
+      ...(params.metadata || {}),
+    },
+    req: params.req,
+  });
+
+  // Notify Teacher immediately via Web Push if auto-banned
+  if (params.isAutoIntrusion) {
+    try {
+      const { dispatchPushSafely, sendPushToUsers } = await import('@/lib/webPushServer');
+      await dispatchPushSafely(
+        sendPushToUsers([TEACHER_ROOT_ID], {
+          title: '🛡️ تم حظر جهاز مشبوه تلقائياً',
+          body: `تم حظر الجهاز (${fallbackSerial}) ومنعه من دخول المنصة: ${cleanReason}`,
+          url: '/teacher/security',
+          tag: `auto_hw_ban_${fallbackSerial}`,
+        })
+      );
+    } catch {}
+  }
+
+  return { banned: true, serial: fallbackSerial, fingerprints: fps };
+}
+
+export async function recordIntrusionSignal(params: {
+  signal: IntrusionSignalType;
+  reason: string;
+  actorId?: string | null;
+  actorName?: string | null;
+  actorRole?: 'student' | 'assistant' | 'teacher' | 'super_admin' | null;
+  device?: DeviceHardwareBanCandidate;
+  req?: NextRequest | Request;
+  metadata?: Record<string, unknown>;
+}): Promise<{ autoBanned: boolean; score: number; serial?: string }> {
+  // CRITICAL GUARD: NEVER auto-ban Teacher or Assistants!
+  if (
+    params.actorId === TEACHER_ROOT_ID ||
+    params.actorRole === 'teacher' ||
+    params.actorRole === 'super_admin' ||
+    params.actorRole === 'assistant'
+  ) {
+    return { autoBanned: false, score: 0 };
+  }
+
+  const { ip, uaHash } = await getRequestRiskSignals(params.req);
+  const identityKey =
+    (params.device?.deviceSerial && params.device.deviceSerial.trim()) ||
+    (params.device?.primaryFingerprint && params.device.primaryFingerprint.trim()) ||
+    (params.actorId && isValidUuid(params.actorId) ? params.actorId : `${ip}:${uaHash}`);
+
+  const now = Date.now();
+  if (intrusionStore.size > 4000) {
+    for (const [k, v] of intrusionStore.entries()) {
+      if (now - v.updatedAt > 30 * 60 * 1000) intrusionStore.delete(k);
+    }
+  }
+
+  const prev = intrusionStore.get(identityKey);
+  const withinWindow = prev && now - prev.updatedAt < 30 * 60 * 1000;
+  const weight = SIGNAL_WEIGHTS[params.signal] || 40;
+  const nextScore = (withinWindow ? prev.score : 0) + weight;
+  const events = [...(withinWindow ? prev.events.slice(-8) : []), params.signal];
+
+  intrusionStore.set(identityKey, {
+    score: nextScore,
+    events,
+    updatedAt: now,
+  });
+
+  await recordSecurityAlert({
+    actionType: `INTRUSION_${params.signal}`,
+    title: params.reason,
+    actorId: params.actorId || null,
+    actorName: params.actorName || identityKey,
+    actorRole: params.actorRole || null,
+    severity: nextScore >= 100 ? 'critical' : 'high',
+    details: {
+      signal: params.signal,
+      score: nextScore,
+      events,
+      ...(params.metadata || {}),
+    },
+    req: params.req,
+  });
+
+  if (nextScore >= 100) {
+    const banRes = await banDeviceHardwareServer({
+      reason: params.reason,
+      device: params.device,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      actorRole: params.actorRole,
+      req: params.req,
+      isAutoIntrusion: true,
+      metadata: {
+        score: nextScore,
+        events,
+        ...(params.metadata || {}),
+      },
+    });
+    return { autoBanned: banRes.banned, score: nextScore, serial: banRes.serial };
+  }
+
+  return { autoBanned: false, score: nextScore };
+}
+
+// =========================================================================
+// EMERGENCY LOCKDOWN MODE CONFIG (Cached 15s for zero latency)
+// =========================================================================
+let lockdownCache: { enabled: boolean; reason: string; cachedAt: number } | null = null;
+
+export async function getPlatformSecurityModeServer(): Promise<{
+  lockdownEnabled: boolean;
+  reason: string;
+}> {
+  const now = Date.now();
+  if (lockdownCache && now - lockdownCache.cachedAt < 15_000) {
+    return { lockdownEnabled: lockdownCache.enabled, reason: lockdownCache.reason };
+  }
+  try {
+    const { data } = await supabaseAdmin
+      .from('audit_logs')
+      .select('details')
+      .eq('target_entity', 'platform_security_config')
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    const enabled = Boolean(data?.[0]?.details?.lockdownEnabled);
+    const reason = String(data?.[0]?.details?.reason || '');
+    lockdownCache = { enabled, reason, cachedAt: now };
+    return { lockdownEnabled: enabled, reason };
+  } catch {
+    return { lockdownEnabled: lockdownCache?.enabled || false, reason: lockdownCache?.reason || '' };
+  }
+}
+
+export async function setPlatformSecurityModeServer(params: {
+  lockdownEnabled: boolean;
+  reason?: string;
+  actorId: string;
+  actorName: string;
+}): Promise<void> {
+  const cleanReason = sanitizePlainText(params.reason || 'تفعيل وضع الحماية القصوى من قبل المعلم', 240);
+  lockdownCache = {
+    enabled: params.lockdownEnabled,
+    reason: cleanReason,
+    cachedAt: Date.now(),
+  };
+  await supabaseAdmin.from('audit_logs').insert({
+    actor_id: normalizeUuid(params.actorId),
+    actor_name: params.actorName.slice(0, 140),
+    actor_role: 'teacher',
+    action_type: params.lockdownEnabled ? 'LOCKDOWN_MODE_ENABLED' : 'LOCKDOWN_MODE_DISABLED',
+    target_entity: 'platform_security_config',
+    target_id: null,
+    details: {
+      lockdownEnabled: params.lockdownEnabled,
+      reason: cleanReason,
+      updatedAt: new Date().toISOString(),
+    },
+  });
+}

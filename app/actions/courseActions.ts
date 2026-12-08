@@ -11,7 +11,7 @@ import {
 import { canAccessCourse, getItemTypePermissionKey } from '@/lib/assistantPermissions';
 import { secureRandomString } from '@/lib/cryptoRandom';
 import { signDocumentAccessToken } from '@/lib/sessionCrypto';
-import { isSafeHttpOrRelativeUrl, isValidUuid, pickAllowedFields } from '@/lib/securityGuard';
+import { getRequestRiskSignals, isSafeHttpOrRelativeUrl, isValidUuid, pickAllowedFields } from '@/lib/securityGuard';
 
 async function maskProtectedDocumentUrl(
   rawUrl: string | null | undefined,
@@ -23,7 +23,8 @@ async function maskProtectedDocumentUrl(
   if (rawUrl.startsWith('idb://')) return rawUrl;
   if (!userId || !isValidUuid(itemId) || !isValidUuid(courseId)) return '';
   try {
-    const token = await signDocumentAccessToken({ itemId, courseId, userId });
+    const { uaHash } = await getRequestRiskSignals().catch(() => ({ uaHash: undefined }));
+    const token = await signDocumentAccessToken({ itemId, courseId, userId, uaHash });
     return `/api/documents/access?token=${encodeURIComponent(token)}`;
   } catch {
     return '';

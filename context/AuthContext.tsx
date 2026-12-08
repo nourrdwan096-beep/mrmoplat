@@ -11,7 +11,7 @@ interface AuthContextType {
   deviceFingerprint: string;
   isDeviceBanned: boolean;
   isDeviceAlreadyRegistered: boolean;
-  loginWithCredentials: (email: string, pass: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string }>;
+  loginWithCredentials: (email: string, pass: string, hpField?: string) => Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string; isBanned?: boolean }>;
   claimTeacherPassword: (email: string, pass: string, confirmPass: string) => Promise<{ success: boolean; message: string }>;
   logout: () => Promise<void> | void;
   registerStudent: (studentData: Partial<UserProfile> & { password?: string }) => Promise<{ success: boolean; message: string; requiresOtp?: boolean }>;
@@ -244,12 +244,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const loginWithCredentials = async (email: string, pass: string): Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string }> => {
+  const loginWithCredentials = async (email: string, pass: string, hpField?: string): Promise<{ success: boolean; message: string; requiresOtp?: boolean; studentId?: string; isPending?: boolean; requiresTeacherClaim?: boolean; student?: any; pendingPushToken?: string; isBanned?: boolean }> => {
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = pass.trim();
 
     try {
       let deviceFp = '';
+      let hwSignature = '';
       let deviceInfo: {
         name?: string;
         browser?: string;
@@ -263,9 +264,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         timezone?: string;
       } | undefined = undefined;
       try {
-        const { getDeviceContextPayload } = await import('@/lib/deviceSecurity');
-        const ctx = await getDeviceContextPayload();
+        const [{ getDeviceContextPayload, computeHardwareSignature }] = await Promise.all([
+          import('@/lib/deviceSecurity'),
+        ]);
+        const [ctx, sig] = await Promise.all([
+          getDeviceContextPayload(),
+          computeHardwareSignature().catch(() => ''),
+        ]);
         deviceFp = ctx.primaryFingerprint;
+        hwSignature = sig || '';
         deviceInfo = {
           name: ctx.name,
           browser: ctx.browser,
@@ -280,8 +287,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       } catch {}
 
+      let powProof: { token: string; solutionNonce: string } | null = null;
+      try {
+        const { solveInvisiblePow } = await import('@/lib/powClient');
+        powProof = await solveInvisiblePow('login');
+      } catch {}
+
       const { loginAction } = await import('@/app/actions/studentActions');
-      const res = await loginAction(cleanEmail, cleanPass, deviceFp, deviceInfo);
+      const res = await loginAction(cleanEmail, cleanPass, deviceFp, deviceInfo, {
+        hpField: hpField || '',
+        powProof,
+        hardwareSignature: hwSignature,
+      });
 
       if (res.success) {
         if (res.requiresOtp) {
@@ -354,6 +371,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           requiresTeacherClaim: true,
           message: res.message || 'حساب المعلم غير مهيأ بكلمة مرور بعد.',
         };
+      }
+
+      if ((res as any)?.isBanned) {
+        try {
+          localStorage.setItem('mr_device_banned', 'true');
+          notifyAuth();
+          window.dispatchEvent(new CustomEvent('mr_device_banned_event', { detail: { reason: res.message } }));
+        } catch {}
+        return { success: false, isBanned: true, message: res.message || 'هذا الجهاز محظور نهائياً من دخول المنصة.' };
       }
 
       return { success: false, message: res.message || 'بيانات الدخول غير صحيحة.' };

@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
-import { getServerSession } from '@/lib/serverAuth';
+import { getServerSession, setHardwareBanCookieServer } from '@/lib/serverAuth';
 import { verifyDocumentAccessToken } from '@/lib/sessionCrypto';
-import { checkAndConsumeRateLimit, isValidUuid } from '@/lib/securityGuard';
+import { checkAndConsumeRateLimit, getRequestRiskSignals, isValidUuid, recordIntrusionSignal } from '@/lib/securityGuard';
 import {
   checkStudentDocumentAccessServer,
   hasCourseContentAccessServer,
@@ -31,11 +31,61 @@ export async function GET(req: NextRequest) {
 
     const payload = await verifyDocumentAccessToken(token);
     if (!payload) {
+      if (token.includes('.')) {
+        const intr = await recordIntrusionSignal({
+          signal: 'FORGED_TOKEN_TAMPER',
+          reason: 'محاولة الوصول إلى ملزمة بتوقيع رقمي مزور أو منتهي تم التلاعب به',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+          req,
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-DOCBAN',
+            fingerprint: intr.serial || session.id,
+            reason: 'محاولة تلاعب متكرر بتوقيع الروابط المحمية',
+          }).catch(() => {});
+        }
+      }
       return NextResponse.json({ success: false, error: 'انتهت صلاحية رابط الوصول أو التوقيع غير صالح' }, { status: 401 });
     }
 
     if (!session.isStaff && payload.userId !== session.id) {
+      const intr = await recordIntrusionSignal({
+        signal: 'CROSS_USER_TOKEN_THEFT',
+        reason: 'محاولة استخدام رابط ملزمة خاص بحساب طالب آخر',
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+        req,
+      }).catch(() => ({ autoBanned: false, serial: '' }));
+      if (intr.autoBanned) {
+        await setHardwareBanCookieServer({
+          serial: intr.serial || 'SN-MR-DOCBAN',
+          fingerprint: intr.serial || session.id,
+          reason: 'محاولة مشاركة أو سرقة روابط ملازم بين حسابات مختلفة',
+        }).catch(() => {});
+      }
       return NextResponse.json({ success: false, error: 'هذا الرابط مخصص لحساب طالب آخر' }, { status: 403 });
+    }
+
+    if (!session.isStaff && payload.uaHash && payload.uaHash !== 'unknown') {
+      const { uaHash } = await getRequestRiskSignals(req);
+      if (uaHash !== 'unknown' && uaHash !== payload.uaHash) {
+        await recordIntrusionSignal({
+          signal: 'CROSS_USER_TOKEN_THEFT',
+          reason: 'محاولة نقل رابط ملف محمي واستخدامه من متصفح أو بيئة مختلفة',
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+          req,
+        }).catch(() => {});
+        return NextResponse.json(
+          { success: false, error: 'هذا الرابط مقيد بمتصفح الجلسة الحالية فقط — أعد فتح الدرس لتوليد رابط جديد.' },
+          { status: 403 }
+        );
+      }
     }
 
     if (!isValidUuid(payload.itemId) || !isValidUuid(payload.courseId)) {
@@ -57,6 +107,21 @@ export async function GET(req: NextRequest) {
       req,
     });
     if (!rl.allowed) {
+      const intr = await recordIntrusionSignal({
+        signal: 'SCRAPING_BURST_AFTER_429',
+        reason: 'سحب مكثف وسريع للملازم والملفات بعد تجاوز الحد الأمني',
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+        req,
+      }).catch(() => ({ autoBanned: false, serial: '' }));
+      if (intr.autoBanned) {
+        await setHardwareBanCookieServer({
+          serial: intr.serial || 'SN-MR-SCRAPE',
+          fingerprint: intr.serial || session.id,
+          reason: 'رصد محاولة سحب آلي مكثف للملازم التعليمية',
+        }).catch(() => {});
+      }
       return NextResponse.json(
         {
           success: false,

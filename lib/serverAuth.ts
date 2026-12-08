@@ -7,9 +7,11 @@ import { verifyPasswordSecure, isPasswordHash, hashPasswordSecure } from '@/lib/
 import {
   SESSION_COOKIE_NAME,
   MASTER_COOKIE_NAME,
+  DEVICE_BAN_COOKIE_NAME,
   type SessionUserPayload,
   signSessionPayload,
   verifySessionToken,
+  signDeviceBanPayload,
 } from '@/lib/sessionCrypto';
 import {
   type AssistantPermissionsConfig,
@@ -379,6 +381,30 @@ export async function clearServerSessionCookie(): Promise<void> {
   (cookieStore.set as any)(MASTER_COOKIE_NAME, '', clearOpts);
   (cookieStore.set as any)('mr_radwan_role', '', { ...clearOpts, httpOnly: false });
   (cookieStore.set as any)('mr_radwan_user', '', { ...clearOpts, httpOnly: false });
+}
+
+export async function buildHardwareBanCookieOpts(maxAgeSeconds: number) {
+  const https = await isHttpsRequest();
+  return buildCookieOptions(https, maxAgeSeconds);
+}
+
+export async function setHardwareBanCookieServer(params: {
+  serial: string;
+  fingerprint: string;
+  reason: string;
+}): Promise<void> {
+  const maxAgeSeconds = 60 * 60 * 24 * 365 * 5;
+  const token = await signDeviceBanPayload(params);
+  const https = await isHttpsRequest();
+  const cookieStore = await cookies();
+  (cookieStore.set as any)(DEVICE_BAN_COOKIE_NAME, token, buildCookieOptions(https, maxAgeSeconds));
+}
+
+export async function clearHardwareBanCookieServer(): Promise<void> {
+  const https = await isHttpsRequest();
+  const cookieStore = await cookies();
+  const clearOpts = buildCookieOptions(https, 0);
+  (cookieStore.set as any)(DEVICE_BAN_COOKIE_NAME, '', clearOpts);
 }
 
 export interface VerifiedServerSession extends SessionUserPayload {

@@ -145,6 +145,7 @@ export default function RegisterPage() {
   });
 
   const [generatedCaptcha, setGeneratedCaptcha] = useState(() => secureRandomInt(1000, 9999).toString());
+  const [hpSite, setHpSite] = useState('');
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -574,6 +575,12 @@ export default function RegisterPage() {
 
     const fullName = `${formData.firstName} ${formData.secondName} ${formData.thirdName} ${formData.lastName}`.trim();
 
+    let powProof: { token: string; solutionNonce: string } | null = null;
+    try {
+      const { solveInvisiblePow } = await import('@/lib/powClient');
+      powProof = await solveInvisiblePow('register');
+    } catch {}
+
     try {
       const result = await registerStudentAction({
         ...formData,
@@ -584,6 +591,8 @@ export default function RegisterPage() {
         deviceInfo: deviceInfoPayload,
         candidateFingerprints: candidates,
         hardwareSignature: hwSig,
+        hpField: hpSite,
+        powProof,
         termsAccepted: true,
         termsVersion: PLATFORM_TERMS_VERSION,
       });
@@ -640,6 +649,12 @@ export default function RegisterPage() {
         setStep(6);
       } else {
         setSubmitError(result.error || 'حدث خطأ أثناء إرسال طلبك، يرجى المحاولة لاحقاً');
+        if ((result as any).isBanned) {
+          try {
+            localStorage.setItem('mr_device_banned', 'true');
+            window.dispatchEvent(new CustomEvent('mr_device_banned_event', { detail: { reason: result.error } }));
+          } catch {}
+        }
         if (
           (result as any).isPendingDeviceLock ||
           (result.error && (result.error.includes('محظور') || result.error.includes('حظر') || result.error.includes('قيد المراجعة')))
@@ -1632,6 +1647,19 @@ export default function RegisterPage() {
                     <span>{submitError}</span>
                   </div>
                 )}
+
+                <div className="sr-only pointer-events-none opacity-0 h-0 w-0 overflow-hidden" aria-hidden="true">
+                  <label htmlFor="reg_company_site">Website</label>
+                  <input
+                    id="reg_company_site"
+                    type="text"
+                    name="company_website_hp"
+                    value={hpSite}
+                    onChange={(e) => setHpSite(e.target.value)}
+                    tabIndex={-1}
+                    autoComplete="off"
+                  />
+                </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
                   {/* Personal Box */}

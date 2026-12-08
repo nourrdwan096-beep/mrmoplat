@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { requireStudentOrStaffSession, verifySameOriginRequest } from '@/lib/serverAuth';
 import { bindCoursePrimaryDeviceServer } from '@/app/actions/studentActions';
-import { checkAndConsumeRateLimit, getClientIpAddress, isValidUuid } from '@/lib/securityGuard';
+import {
+  applyAdaptiveTarpit,
+  checkAndConsumeRateLimit,
+  getClientIpAddress,
+  isValidUuid,
+  recordIntrusionSignal,
+  resetAdaptiveTarpit,
+} from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -67,6 +74,19 @@ export async function POST(req: NextRequest) {
     ]);
     if (!userRl.allowed || !ipRl.allowed) {
       const waitSec = Math.max(userRl.retryAfterSeconds, ipRl.retryAfterSeconds, 60);
+      await recordIntrusionSignal({
+        signal: 'SCRAPING_BURST_AFTER_429',
+        reason: 'استمرار محاولات تخمين أكواد الشحن بعد تجاوز حد الأمان',
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+        device: {
+          primaryFingerprint: deviceContext?.primaryFingerprint,
+          deviceSerial: deviceContext?.deviceSerial,
+          hardwareCoreId: deviceContext?.hardwareCoreId,
+        },
+        req,
+      });
       return NextResponse.json({
         success: false,
         message: `تم رصد محاولات إدخال خاطئة متكررة. يرجى الانتظار ${waitSec} ثانية ثم إعادة المحاولة.`
@@ -99,11 +119,14 @@ export async function POST(req: NextRequest) {
     }
 
     if (!codeRecord) {
+      await applyAdaptiveTarpit('redeem_code', session.id);
       return NextResponse.json({
         success: false,
         message: 'كود التفعيل غير صحيح أو غير مسجل بالمنصة. يرجى التأكد من كتابة الكود بدقة ومطابقته للبطاقة المطبوعة.'
       }, { status: 404 });
     }
+
+    resetAdaptiveTarpit('redeem_code', session.id);
 
     const courseData = codeRecord.courses || null;
     const codeCourseId = codeRecord.course_id;

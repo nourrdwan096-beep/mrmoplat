@@ -26,6 +26,7 @@ export default function LoginPage() {
   const { currentUser, loginWithCredentials, claimTeacherPassword, logout } = useAuth();
 
   const [formData, setFormData] = useState({ email: '', password: '' });
+  const [hpSite, setHpSite] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
@@ -344,7 +345,7 @@ export default function LoginPage() {
 
     setIsLoading(true);
     try {
-      const res = await loginWithCredentials(cleanEmail, cleanPass);
+      const res = await loginWithCredentials(cleanEmail, cleanPass, hpSite);
 
       if (res.success) {
         if (res.requiresOtp && res.studentId) {
@@ -1164,6 +1165,20 @@ export default function LoginPage() {
                     {successMsg}
                   </div>
                 )}
+
+                {/* Invisible decoy input for automated form-fillers only */}
+                <div className="sr-only pointer-events-none opacity-0 h-0 w-0 overflow-hidden" aria-hidden="true">
+                  <label htmlFor="login_company_site">Website</label>
+                  <input
+                    id="login_company_site"
+                    type="text"
+                    name="company_website_hp"
+                    value={hpSite}
+                    onChange={(e) => setHpSite(e.target.value)}
+                    tabIndex={-1}
+                    autoComplete="off"
+                  />
+                </div>
 
                 <div className="space-y-1.5">
                   <label className="text-sm font-bold text-slate-700 dark:text-slate-300 ml-1 block">
