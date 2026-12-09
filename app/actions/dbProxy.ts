@@ -154,6 +154,24 @@ async function assertProxyAccess(
   if (STAFF_PROXY_TABLES.has(table)) {
     const staff = await requireStaffSession();
     if (!staff) {
+      const caller = await getServerSession();
+      if (caller && caller.role === 'student') {
+        const intr = await recordIntrusionSignal({
+          signal: 'PRIVILEGE_ESCALATION_ATTEMPT',
+          reason: `محاولة غير مشروعة من (${caller.fullName}) للوصول أو التعديل على بيانات الإدارة (${table})`,
+          actorId: caller.id,
+          actorName: caller.fullName,
+          actorRole: caller.role,
+          metadata: { table, op },
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-PRIV',
+            fingerprint: intr.serial || caller.id,
+            reason: `محاولة سرقة أو تزوير بيانات إدارية (${table})`,
+          }).catch(() => {});
+        }
+      }
       throw new Error('غير مصرح بهذه العملية الإدارية');
     }
     if (!staff.isTeacher) {
@@ -199,18 +217,59 @@ async function assertProxyAccess(
     if (session.isStaff) return session;
     // STRICT SECURITY: Students cannot directly write/upsert/update/delete progress or scores!
     if (op !== 'select') {
+      const intr = await recordIntrusionSignal({
+        signal: 'PRIVILEGE_ESCALATION_ATTEMPT',
+        reason: `محاولة تزوير درجات أو تعديل سجل التقدم مباشرة من (${session.fullName})`,
+        actorId: session.id,
+        actorName: session.fullName,
+        actorRole: session.role,
+        metadata: { table, op },
+      }).catch(() => ({ autoBanned: false, serial: '' }));
+      if (intr.autoBanned) {
+        await setHardwareBanCookieServer({
+          serial: intr.serial || 'SN-MR-GRADE',
+          fingerprint: intr.serial || session.id,
+          reason: 'محاولة تلاعب وتزوير مباشر للدرجات',
+        }).catch(() => {});
+      }
       throw new Error('غير مصرح بتعديل الدرجات أو حالة الإنجاز مباشرة');
     }
     const records = Array.isArray(payloadOrMatch) ? payloadOrMatch : [payloadOrMatch];
     for (const rec of records) {
       const targetStudentId = rec?.student_id || rec?.studentId;
       if (targetStudentId && String(targetStudentId) !== session.id) {
+        await recordIntrusionSignal({
+          signal: 'PRIVILEGE_ESCALATION_ATTEMPT',
+          reason: `محاولة (${session.fullName}) سحب درجات وبيانات طالب آخر`,
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+          metadata: { table, targetStudentId },
+        }).catch(() => {});
         throw new Error('غير مصرح بالوصول لبيانات طالب آخر');
       }
     }
     return session;
   }
 
+  const probeCaller = await getServerSession();
+  if (probeCaller && probeCaller.role === 'student') {
+    const intr = await recordIntrusionSignal({
+      signal: 'PRIVILEGE_ESCALATION_ATTEMPT',
+      reason: `محاولة سحب بيانات غير مصرح بها من جدول (${table}) بواسطة (${probeCaller.fullName})`,
+      actorId: probeCaller.id,
+      actorName: probeCaller.fullName,
+      actorRole: probeCaller.role,
+      metadata: { table, op },
+    }).catch(() => ({ autoBanned: false, serial: '' }));
+    if (intr.autoBanned) {
+      await setHardwareBanCookieServer({
+        serial: intr.serial || 'SN-MR-PRIV',
+        fingerprint: intr.serial || probeCaller.id,
+        reason: `محاولة سحب بيانات محمية (${table})`,
+      }).catch(() => {});
+    }
+  }
   throw new Error('الجدول غير مصرح بالوصول إليه عبر هذه الواجهة');
 }
 
@@ -1337,11 +1396,10 @@ export async function fetchSecuredStudentQuestionsServer(itemId: string): Promis
     const rl = await checkAndConsumeRateLimit({
       scope: 'quiz_fetch',
       identifier: session.id,
-      maxAttempts: 35,
+      maxAttempts: 40,
       windowMs: 5 * 60 * 1000,
-      blockDurationMs: 5 * 60 * 1000,
-      alertOnBlock: true,
-      alertTitle: 'محاولات سحب متكررة لأسئلة الامتحانات والواجبات',
+      blockDurationMs: 3 * 60 * 1000,
+      alertOnBlock: false,
       actorId: session.id,
       actorName: session.fullName,
       actorRole: session.role,
@@ -1349,10 +1407,11 @@ export async function fetchSecuredStudentQuestionsServer(itemId: string): Promis
     if (!rl.allowed) {
       const intr = await recordIntrusionSignal({
         signal: 'SCRAPING_BURST_AFTER_429',
-        reason: 'سحب متكرر ومكثف لأسئلة الامتحانات بعد تجاوز الحد الآمن',
+        reason: 'سحب آلي متكرر ومكثف لأسئلة الامتحانات بعد تجاوز الحد الآمن',
         actorId: session.id,
         actorName: session.fullName,
         actorRole: session.role,
+        skipAuditOnLowScore: true,
       }).catch(() => ({ autoBanned: false, serial: '' }));
       if (intr.autoBanned) {
         await setHardwareBanCookieServer({
@@ -1752,11 +1811,10 @@ export async function submitAndGradeExamServer(payload: {
     const submitRate = await checkAndConsumeRateLimit({
       scope: 'quiz_submit',
       identifier: studentId,
-      maxAttempts: 15,
+      maxAttempts: 18,
       windowMs: 5 * 60 * 1000,
-      blockDurationMs: 5 * 60 * 1000,
-      alertOnBlock: true,
-      alertTitle: 'إرسالات متكررة ومريبة على نموذج تسليم الامتحان',
+      blockDurationMs: 3 * 60 * 1000,
+      alertOnBlock: false,
       actorId: session.id,
       actorName: session.fullName,
       actorRole: session.role,
@@ -1769,6 +1827,7 @@ export async function submitAndGradeExamServer(payload: {
           actorId: session.id,
           actorName: session.fullName,
           actorRole: session.role,
+          skipAuditOnLowScore: true,
         }).catch(() => ({ autoBanned: false, serial: '' }));
         if (intr.autoBanned) {
           await setHardwareBanCookieServer({
@@ -1904,24 +1963,7 @@ export async function submitAndGradeExamServer(payload: {
         if (Number(itemData.duration_minutes) > 0 && serverElapsedMs !== null) {
           const allowedWindowMs = (Number(itemData.duration_minutes) * 60 + 180) * 1000;
           if (serverElapsedMs > allowedWindowMs) {
-            const intr = await recordIntrusionSignal({
-              signal: 'EXAM_TAMPER_PROBE',
-              reason: `محاولة تسليم امتحان بعد انتهاء الوقت الفعلي على الخادم (${itemData.title || itemId})`,
-              actorId: session.id,
-              actorName: session.fullName,
-              actorRole: session.role,
-              metadata: {
-                durationMinutes: Number(itemData.duration_minutes),
-                elapsedMinutes: Math.round(serverElapsedMs / 60000),
-              },
-            }).catch(() => ({ autoBanned: false, serial: '' }));
-            if (intr.autoBanned) {
-              await setHardwareBanCookieServer({
-                serial: intr.serial || 'SN-MR-EXAMBAN',
-                fingerprint: intr.serial || session.id,
-                reason: 'تلاعب متكرر بمؤقت الامتحانات الرسمي',
-              }).catch(() => {});
-            }
+            // Reject late submission cleanly without banning the student's device (internet drops / sleep happen)
             return {
               success: false,
               totalPoints: 0,
@@ -2673,8 +2715,8 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
     if (!itemMeta || itemMeta.item_type !== 'homework') {
       if (!session.isStaff && itemMeta?.item_type === 'exam') {
         const intr = await recordIntrusionSignal({
-          signal: 'EXAM_TAMPER_PROBE',
-          reason: 'محاولة قرصنة وفحص إجابات امتحان عبر واجهة فحص الواجب (Anti-Oracle Trap)',
+          signal: 'EXAM_ANTI_ORACLE_CHEAT',
+          reason: `محاولة قرصنة وكشف إجابات امتحان (${itemMeta.title || itemId}) عبر واجهة فحص الواجب`,
           actorId: session.id,
           actorName: session.fullName,
           actorRole: session.role,
@@ -2684,7 +2726,7 @@ export async function verifyHomeworkQuestionAnswerServer(payload: {
           await setHardwareBanCookieServer({
             serial: intr.serial || 'SN-MR-ORACLE',
             fingerprint: intr.serial || session.id,
-            reason: 'محاولة كشف إجابات الامتحان عبر ثغرة فحص الواجب',
+            reason: 'محاولة كشف إجابات الامتحان عبر ثغرة فحص الواجب (Anti-Oracle)',
           }).catch(() => {});
         }
       }

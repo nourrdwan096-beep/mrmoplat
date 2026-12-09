@@ -205,24 +205,36 @@ export async function signDocumentAccessToken(params: {
   return `${payloadB64}.${sigB64}`;
 }
 
-export async function verifyDocumentAccessToken(
+export type DocumentTokenVerifyResult =
+  | { valid: true; payload: DocumentAccessPayload }
+  | { valid: false; reason: 'malformed' | 'invalid_signature' | 'expired' };
+
+export async function verifyDocumentAccessTokenDetailed(
   token: string | undefined | null
-): Promise<DocumentAccessPayload | null> {
-  if (!token || typeof token !== 'string') return null;
+): Promise<DocumentTokenVerifyResult> {
+  if (!token || typeof token !== 'string') {
+    return { valid: false, reason: 'malformed' };
+  }
   const parts = token.split('.');
-  if (parts.length !== 2) return null;
+  if (parts.length !== 2) {
+    return { valid: false, reason: 'malformed' };
+  }
 
   const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return null;
+  if (!payloadB64 || !sigB64) {
+    return { valid: false, reason: 'malformed' };
+  }
 
   try {
     const enc = new TextEncoder();
     const key = await importHmacKey();
-    if (!key) return null;
+    if (!key) return { valid: false, reason: 'malformed' };
     const sigBytes = base64UrlToBytes(sigB64);
     const sigArrayBuffer = new Uint8Array(sigBytes).buffer;
     const isValid = await globalThis.crypto.subtle.verify('HMAC', key, sigArrayBuffer, enc.encode(payloadB64));
-    if (!isValid) return null;
+    if (!isValid) {
+      return { valid: false, reason: 'invalid_signature' };
+    }
 
     const json = new TextDecoder().decode(base64UrlToBytes(payloadB64));
     const parsed = JSON.parse(json) as DocumentAccessPayload;
@@ -233,13 +245,22 @@ export async function verifyDocumentAccessToken(
       !parsed.userId ||
       !parsed.exp
     ) {
-      return null;
+      return { valid: false, reason: 'malformed' };
     }
-    if (Date.now() > parsed.exp) return null;
-    return parsed;
+    if (Date.now() > parsed.exp) {
+      return { valid: false, reason: 'expired' };
+    }
+    return { valid: true, payload: parsed };
   } catch {
-    return null;
+    return { valid: false, reason: 'malformed' };
   }
+}
+
+export async function verifyDocumentAccessToken(
+  token: string | undefined | null
+): Promise<DocumentAccessPayload | null> {
+  const res = await verifyDocumentAccessTokenDetailed(token);
+  return res.valid ? res.payload : null;
 }
 
 export interface DeviceBanPayload {

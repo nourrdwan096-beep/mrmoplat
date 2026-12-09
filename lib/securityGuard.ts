@@ -422,24 +422,31 @@ export function resetAdaptiveTarpit(scope: string, identifier: string): void {
 }
 
 // =========================================================================
-// WEIGHTED INTRUSION SCORING & AUTOMATIC HARDWARE BAN ENGINE
-// Strictly exempts Teacher & Staff and never penalizes normal student mistakes.
+// HIGH-PRECISION INTRUSION SCORING & TARGETED HARDWARE BAN ENGINE
+// Strictly exempts Teacher & Staff; only hardware-bans verified illegal
+// data-theft, privilege escalation, exam cheating, or repeated tampering.
 // =========================================================================
 export type IntrusionSignalType =
-  | 'HONEYPOT_TRAP'
-  | 'FORGED_TOKEN_TAMPER'
+  | 'PRIVILEGE_ESCALATION_ATTEMPT'
+  | 'EXAM_ANTI_ORACLE_CHEAT'
+  | 'DATA_EXFILTRATION_TRAP'
   | 'CROSS_USER_TOKEN_THEFT'
+  | 'FORGED_TOKEN_TAMPER'
   | 'MALICIOUS_PAYLOAD_PROBE'
   | 'EXAM_TAMPER_PROBE'
+  | 'HONEYPOT_TRAP'
   | 'SCRAPING_BURST_AFTER_429';
 
 const SIGNAL_WEIGHTS: Record<IntrusionSignalType, number> = {
-  HONEYPOT_TRAP: 100,
-  FORGED_TOKEN_TAMPER: 50,
-  CROSS_USER_TOKEN_THEFT: 55,
-  MALICIOUS_PAYLOAD_PROBE: 55,
-  EXAM_TAMPER_PROBE: 60,
-  SCRAPING_BURST_AFTER_429: 45,
+  PRIVILEGE_ESCALATION_ATTEMPT: 100, // Deliberate attempt to steal teacher/student admin data or forge grades
+  EXAM_ANTI_ORACLE_CHEAT: 100, // Exploiting homework answer verifier against an exam
+  DATA_EXFILTRATION_TRAP: 100, // Authenticated/real device hitting export-db / dump / .env traps
+  CROSS_USER_TOKEN_THEFT: 65, // Replaying another student's signed document token (2 hits -> ban)
+  FORGED_TOKEN_TAMPER: 65, // Mathematically forged HMAC signature tampering (2 hits -> ban)
+  MALICIOUS_PAYLOAD_PROBE: 60, // Injection / traversal payloads (2 hits -> ban)
+  EXAM_TAMPER_PROBE: 50, // Repeated malformed/forged exam UUID payloads (2 hits -> ban)
+  HONEYPOT_TRAP: 35, // Silent form trap: rejects request immediately, only hardware-bans on 3x bot automation
+  SCRAPING_BURST_AFTER_429: 25, // Aggressive burst after rate-limit: requires 4 bursts post-429 to ban
 };
 
 interface IntrusionBucket {
@@ -478,6 +485,35 @@ function collectStrictBanFingerprints(device?: DeviceHardwareBanCandidate): stri
   return Array.from(out);
 }
 
+async function resolveKnownStudentDeviceTokens(actorId?: string | null): Promise<string[]> {
+  if (!actorId || !isValidUuid(actorId) || actorId === TEACHER_ROOT_ID) return [];
+  const found = new Set<string>();
+  try {
+    const { data: prof } = await supabaseAdmin
+      .from('profiles')
+      .select('primary_device_fingerprint')
+      .eq('id', actorId)
+      .maybeSingle();
+    if (prof?.primary_device_fingerprint && typeof prof.primary_device_fingerprint === 'string') {
+      const clean = prof.primary_device_fingerprint.trim();
+      if (clean.length >= 6) found.add(clean);
+    }
+  } catch {}
+  try {
+    const { data: devs } = await supabaseAdmin
+      .from('student_devices')
+      .select('device_fingerprint')
+      .eq('student_id', actorId)
+      .order('last_used_at', { ascending: false })
+      .limit(4);
+    for (const d of devs || []) {
+      const fp = typeof d?.device_fingerprint === 'string' ? d.device_fingerprint.trim() : '';
+      if (fp.length >= 6) found.add(fp);
+    }
+  } catch {}
+  return Array.from(found);
+}
+
 export async function banDeviceHardwareServer(params: {
   reason: string;
   device?: DeviceHardwareBanCandidate;
@@ -501,17 +537,41 @@ export async function banDeviceHardwareServer(params: {
 
   const { ip, uaHash } = await getRequestRiskSignals(params.req);
   const fps = collectStrictBanFingerprints(params.device);
-  const fallbackSerial =
+
+  // If actor is logged in and caller didn't pass hardware fields, bind ban to their actual device fingerprint(s)
+  if (params.actorId && isValidUuid(params.actorId)) {
+    const knownTokens = await resolveKnownStudentDeviceTokens(params.actorId);
+    for (const kt of knownTokens) {
+      if (!fps.includes(kt)) fps.push(kt);
+    }
+  }
+
+  const hasVerifiedTargetIdentity = Boolean(
+    fps.length > 0 || (params.actorId && isValidUuid(params.actorId))
+  );
+
+  // Never clutter banned_devices with low-value anonymous IP/UA-only rows during auto-intrusions
+  if (params.isAutoIntrusion && !hasVerifiedTargetIdentity) {
+    return { banned: false, serial: '', fingerprints: [] };
+  }
+
+  const explicitSerial =
     params.device?.deviceSerial && params.device.deviceSerial.trim()
       ? params.device.deviceSerial.trim()
-      : `SN-SEC-${uaHash.toUpperCase()}`;
+      : fps.find((f) => f.startsWith('SN-MR-'));
+
+  const fallbackSerial =
+    explicitSerial ||
+    (fps[0] && fps[0].length <= 64 ? fps[0] : `SN-MR-${uaHash.toUpperCase()}`);
 
   if (!fps.includes(fallbackSerial)) {
     fps.push(fallbackSerial);
   }
 
   const nowIso = new Date().toISOString();
-  const cleanReason = sanitizePlainText(params.reason, 280) || 'تم حظر الجهاز نهائياً لرصد نشاط اختراق أو سحب بيانات غير مصرح به.';
+  const cleanReason =
+    sanitizePlainText(params.reason, 280) ||
+    'تم حظر الجهاز نهائياً لرصد نشاط اختراق أو سحب بيانات غير مصرح به.';
 
   try {
     const banRows = fps.map((fp) => ({
@@ -527,7 +587,6 @@ export async function banDeviceHardwareServer(params: {
       .from('banned_devices')
       .upsert(banRows, { onConflict: 'device_fingerprint' });
   } catch {
-    // Retry minimal schema columns if optional columns differ
     try {
       const minimalRows = fps.map((fp) => ({
         device_fingerprint: fp,
@@ -539,7 +598,7 @@ export async function banDeviceHardwareServer(params: {
     } catch {}
   }
 
-  // If linked to an unprivileged student id during an unmistakable automated intrusion, revoke sessions
+  // If linked to a student id during a verified intrusion, lock student status & revoke active sessions
   if (params.actorId && isValidUuid(params.actorId) && params.actorId !== TEACHER_ROOT_ID) {
     try {
       const { revokeUserSessionsServer } = await import('@/lib/serverAuth');
@@ -550,7 +609,7 @@ export async function banDeviceHardwareServer(params: {
   await recordSecurityAlert({
     actionType: params.isAutoIntrusion ? 'AUTO_DEVICE_HARDWARE_BAN' : 'MANUAL_DEVICE_HARDWARE_BAN',
     title: params.isAutoIntrusion
-      ? `حظر تلقائي نهائي لجهاز مهاجم (${fallbackSerial})`
+      ? `حظر نهائي لجهاز بسبب مخالفة أمنية جسيمة (${fallbackSerial})`
       : `حظر جهاز يدوياً من الإدارة (${fallbackSerial})`,
     actorId: params.actorId || null,
     actorName: params.actorName || fallbackSerial,
@@ -566,14 +625,14 @@ export async function banDeviceHardwareServer(params: {
     req: params.req,
   });
 
-  // Notify Teacher immediately via Web Push when a real browser/student intrusion triggers auto-ban (skip internet bot noise)
+  // Notify Teacher via Web Push ONLY for verified hardware bans on real devices/accounts
   if (params.isAutoIntrusion && !params.metadata?.isExternalScanner) {
     try {
       const { dispatchPushSafely, sendPushToUsers } = await import('@/lib/webPushServer');
       await dispatchPushSafely(
         sendPushToUsers([TEACHER_ROOT_ID], {
-          title: '🛡️ تم حظر جهاز مشبوه تلقائياً',
-          body: `تم حظر الجهاز (${fallbackSerial}) ومنعه من دخول المنصة: ${cleanReason}`,
+          title: '🛡️ تم حظر جهاز متورط في نشاط غير مشروع',
+          body: `الجهاز (${fallbackSerial})${params.actorName ? ` · الحساب: ${params.actorName}` : ''} — ${cleanReason}`,
           url: '/teacher/security',
           tag: `auto_hw_ban_${fallbackSerial}`,
         })
@@ -593,6 +652,7 @@ export async function recordIntrusionSignal(params: {
   device?: DeviceHardwareBanCandidate;
   req?: NextRequest | Request;
   metadata?: Record<string, unknown>;
+  skipAuditOnLowScore?: boolean;
 }): Promise<{ autoBanned: boolean; score: number; serial?: string }> {
   // CRITICAL GUARD: NEVER auto-ban Teacher or Assistants!
   if (
@@ -605,9 +665,10 @@ export async function recordIntrusionSignal(params: {
   }
 
   const { ip, uaHash } = await getRequestRiskSignals(params.req);
+  const strictFps = collectStrictBanFingerprints(params.device);
   const identityKey =
     (params.device?.deviceSerial && params.device.deviceSerial.trim()) ||
-    (params.device?.primaryFingerprint && params.device.primaryFingerprint.trim()) ||
+    strictFps[0] ||
     (params.actorId && isValidUuid(params.actorId) ? params.actorId : `${ip}:${uaHash}`);
 
   const now = Date.now();
@@ -629,23 +690,38 @@ export async function recordIntrusionSignal(params: {
     updatedAt: now,
   });
 
-  await recordSecurityAlert({
-    actionType: `INTRUSION_${params.signal}`,
-    title: params.reason,
-    actorId: params.actorId || null,
-    actorName: params.actorName || identityKey,
-    actorRole: params.actorRole || null,
-    severity: nextScore >= 100 ? 'critical' : 'high',
-    details: {
-      signal: params.signal,
-      score: nextScore,
-      events,
-      ...(params.metadata || {}),
-    },
-    req: params.req,
-  });
+  const isImmediateOrHighRisk =
+    nextScore >= 100 ||
+    params.signal === 'PRIVILEGE_ESCALATION_ATTEMPT' ||
+    params.signal === 'EXAM_ANTI_ORACLE_CHEAT' ||
+    params.signal === 'DATA_EXFILTRATION_TRAP' ||
+    params.signal === 'CROSS_USER_TOKEN_THEFT' ||
+    params.signal === 'FORGED_TOKEN_TAMPER';
 
-  if (nextScore >= 100) {
+  const hasBanIdentity = Boolean(
+    strictFps.length > 0 || (params.actorId && isValidUuid(params.actorId))
+  );
+
+  // Only log high-signal events to audit_logs so Teacher Radar stays crystal-clear
+  if (!params.skipAuditOnLowScore || isImmediateOrHighRisk) {
+    await recordSecurityAlert({
+      actionType: `INTRUSION_${params.signal}`,
+      title: params.reason,
+      actorId: params.actorId || null,
+      actorName: params.actorName || identityKey,
+      actorRole: params.actorRole || null,
+      severity: nextScore >= 100 ? 'critical' : 'high',
+      details: {
+        signal: params.signal,
+        score: nextScore,
+        events,
+        ...(params.metadata || {}),
+      },
+      req: params.req,
+    });
+  }
+
+  if (nextScore >= 100 && hasBanIdentity) {
     const banRes = await banDeviceHardwareServer({
       reason: params.reason,
       device: params.device,

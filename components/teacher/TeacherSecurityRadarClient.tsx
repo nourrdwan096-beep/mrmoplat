@@ -134,6 +134,12 @@ export default function TeacherSecurityRadarClient() {
 
   useEffect(() => {
     loadRadar();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadRadar();
+      }
+    }, 30000);
+    return () => window.clearInterval(timer);
   }, [loadRadar]);
 
   const sendRadarAction = async (
@@ -268,6 +274,22 @@ export default function TeacherSecurityRadarClient() {
     () => (data?.bannedDevices || []).filter((d) => d.isAutoBan).length,
     [data?.bannedDevices]
   );
+
+  const quickUnbanMatches = useMemo(() => {
+    const q = quickUnbanQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const list = data?.bannedDevices || [];
+    return list
+      .filter(
+        (d) =>
+          d.deviceFingerprint.toLowerCase().includes(q) ||
+          (d.ipAddress || '').toLowerCase().includes(q) ||
+          (d.linkedSerial || '').toLowerCase().includes(q) ||
+          (d.linkedActorName || '').toLowerCase().includes(q) ||
+          (d.siblingFingerprints || []).some((fp) => fp.toLowerCase().includes(q))
+      )
+      .slice(0, 6);
+  }, [data?.bannedDevices, quickUnbanQuery]);
 
   const formatDate = (iso: string) => {
     try {
@@ -559,18 +581,37 @@ export default function TeacherSecurityRadarClient() {
                 ))}
               </div>
 
-              {data?.masterUnlocked && filteredAlerts.length > 0 && (
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() =>
-                    sendRadarAction({ action: 'clear_alerts' }, 'تم تنظيف التنبيهات الأقدم من 24 ساعة بنجاح.')
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>أرشفة التنبيهات القديمة</span>
-                </button>
+              {(data?.alerts?.length || 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      sendRadarAction(
+                        { action: 'clear_alerts', mode: 'old' },
+                        'تم أرشفة التنبيهات الأقدم من 24 ساعة بنجاح.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>أرشفة القديم</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      sendRadarAction(
+                        { action: 'clear_alerts', mode: 'all' },
+                        'تم تصفير سجل التنبيهات بالكامل بنجاح.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>تصفير السجل</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -733,7 +774,7 @@ export default function TeacherSecurityRadarClient() {
                   )
                 )}
 
-                {autoBannedCount > 0 && (
+                {autoBannedCount > 1 && (
                   confirmBulkAction === 'auto_all' ? (
                     <div className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-lg p-1">
                       <button
@@ -749,7 +790,7 @@ export default function TeacherSecurityRadarClient() {
                         }}
                         className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
                       >
-                        تأكيد رفع كل الحظر التلقائي
+                        تأكيد رفع الكل ({autoBannedCount})
                       </button>
                       <button
                         type="button"
@@ -764,47 +805,96 @@ export default function TeacherSecurityRadarClient() {
                       type="button"
                       disabled={busyAction}
                       onClick={() => setConfirmBulkAction('auto_all')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-colors disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 text-xs font-bold transition-colors disabled:opacity-50"
                     >
                       <Unlock className="w-3.5 h-3.5" />
-                      <span>رفع الحظر عن كل الأجهزة المحظورة تلقائياً</span>
+                      <span>رفع الحظر التلقائي للكل</span>
                     </button>
                   )
                 )}
               </div>
             </div>
 
-            {/* Quick Unban Card by Serial, Fingerprint, or IP */}
-            <form
-              onSubmit={handleQuickUnban}
-              className="bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-            >
-              <div className="md:col-span-9 space-y-1">
-                <label className="text-xs font-black text-emerald-900 dark:text-emerald-300 block">
-                  رفع الحظر السريع بالسيريال أو البصمة أو عنوان الشبكة (IP)
-                </label>
-                <input
-                  type="text"
-                  value={quickUnbanQuery}
-                  onChange={(e) => setQuickUnbanQuery(e.target.value)}
-                  disabled={busyAction}
-                  placeholder="الصق هنا السيريال الظاهر لدى الطالب (SN-MR-...) أو بصمة الجهاز أو الـ IP"
-                  dir="ltr"
-                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                />
-              </div>
+            {/* Targeted Specific-Device Unban Card (Primary Workflow) */}
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-4 space-y-3">
+              <form
+                onSubmit={handleQuickUnban}
+                className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+              >
+                <div className="md:col-span-9 space-y-1">
+                  <label className="text-xs font-black text-emerald-900 dark:text-emerald-300 block">
+                    رفع الحظر عن جهاز بعينه (بالسيريال أو البصمة أو اسم الطالب أو عنوان الشبكة IP)
+                  </label>
+                  <input
+                    type="text"
+                    value={quickUnbanQuery}
+                    onChange={(e) => setQuickUnbanQuery(e.target.value)}
+                    disabled={busyAction}
+                    placeholder="اكتب اسم الطالب أو الصق السيريال (SN-MR-...) لاختيار الجهاز ورفع الحظر عنه وحده"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  />
+                </div>
 
-              <div className="md:col-span-3">
-                <button
-                  type="submit"
-                  disabled={busyAction || quickUnbanQuery.trim().length < 3}
-                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                >
-                  <Unlock className="w-4 h-4" />
-                  <span>رفع الحظر الآن</span>
-                </button>
-              </div>
-            </form>
+                <div className="md:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={busyAction || quickUnbanQuery.trim().length < 3}
+                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                  >
+                    <Unlock className="w-4 h-4" />
+                    <span>رفع الحظر عن هذا الجهاز</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Live Match Preview for Targeted Single-Device Unban */}
+              {quickUnbanMatches.length > 0 && (
+                <div className="bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {quickUnbanMatches.map((m) => (
+                    <div key={m.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-black text-slate-900 dark:text-white" dir="ltr">
+                            {m.deviceFingerprint}
+                          </span>
+                          {m.linkedActorName && (
+                            <span className="font-black text-emerald-700 dark:text-emerald-300">
+                              ({m.linkedActorName})
+                            </span>
+                          )}
+                          {m.ipAddress && (
+                            <span className="font-mono text-slate-400" dir="ltr">
+                              {m.ipAddress}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {m.reason}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={async () => {
+                          const ok = await sendRadarAction(
+                            {
+                              action: 'unban_device',
+                              id: m.id,
+                              deviceFingerprint: m.deviceFingerprint,
+                            },
+                            `تم رفع الحظر عن الجهاز المحدد (${m.deviceFingerprint}) بنجاح.`
+                          );
+                          if (ok) setQuickUnbanQuery('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shrink-0 disabled:opacity-50"
+                      >
+                        رفع الحظر عن هذا الجهاز
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Manual Hardware Ban Form */}
             <form

@@ -1791,6 +1791,7 @@ export async function loginAction(
         signal: 'HONEYPOT_TRAP',
         reason: 'تم رصد أتمتة وحقن حقول خفية أثناء محاولة تسجيل الدخول',
         actorName: rawIdentifier || 'bot',
+        skipAuditOnLowScore: true,
         device: {
           primaryFingerprint: cleanFp,
           hardwareSignature: securityMeta?.hardwareSignature,
@@ -2355,6 +2356,7 @@ export async function registerStudentAction(studentData: any) {
         signal: 'HONEYPOT_TRAP',
         reason: 'محاولة تسجيل آلية عبر ملء حقول الفخ الأمني المخفية',
         actorName: String(studentData?.email || studentData?.phone || 'bot'),
+        skipAuditOnLowScore: true,
         device: {
           primaryFingerprint: studentData?.deviceFingerprint,
           hardwareSignature: studentData?.hardwareSignature,

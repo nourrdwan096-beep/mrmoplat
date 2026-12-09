@@ -629,24 +629,34 @@ export async function GET(req: NextRequest) {
         console.warn('Teacher submissions fetch error:', err);
       }
 
-      // 2.6 Security & Banned Device Alerts
+      // 2.6 Verified High-Signal Security Alerts & Confirmed Real-Device Bans (No bot/unban noise!)
       try {
         const { data: secAlerts } = await supabaseAdmin
           .from('banned_devices')
-          .select('id, reason, banned_at, banned_phone')
-          .order('banned_at', { ascending: false })
-          .limit(8);
+          .select('id, device_fingerprint, reason, banned_at, created_at, banned_phone')
+          .not('device_fingerprint', 'like', 'SN-SEC-%')
+          .order('created_at', { ascending: false })
+          .limit(6);
+
+        const notifiedBannedFingerprints = new Set<string>();
 
         if (secAlerts) {
           secAlerts.forEach((b: any) => {
+            const fp = String(b.device_fingerprint || '');
+            const reasonStr = String(b.reason || '');
+            if (fp.startsWith('SN-SEC-') || reasonStr.includes('بوت خارجي') || reasonStr.includes('مسار فخ أمني')) {
+              return;
+            }
+            if (fp) notifiedBannedFingerprints.add(fp);
+            const ts = b.banned_at || b.created_at || new Date().toISOString();
             notifs.push({
               id: `notif_sec_${b.id}`,
               type: 'security_alert',
-              title: 'تنبيه أمني: رصد جهاز مخالف 🛡️',
-              message: `تم رصد وحظر جهاز مخالف (هاتف: ${b.banned_phone || 'غير محدد'}) - السبب: ${b.reason || 'مخالفة السياسة'}.`,
-              fullMessage: `تم حظر جهاز مخالف تلقائياً لحماية المنصة:\n• الهاتف المرتبط: ${b.banned_phone || 'غير مسجل'}\n• السبب: ${b.reason || 'محاولة دخول غير مصرح بها'}\n• التاريخ: ${new Date(b.banned_at).toLocaleString('ar-EG')}`,
-              timestamp: b.banned_at,
-              link: '/teacher/students?tab=banned',
+              title: 'تنبيه أمني: حظر جهاز مخالف 🛡️',
+              message: `الجهاز (${fp || b.banned_phone || 'غير محدد'}) — ${reasonStr || 'مخالفة أمنية جسيمة'}`,
+              fullMessage: `تم حظر جهاز مخالف لحماية المنصة:\n• المعرف / السيريال: ${fp || 'غير محدد'}\n• الهاتف المرتبط: ${b.banned_phone || 'غير مسجل'}\n• السبب: ${reasonStr || 'نشاط اختراق أو سحب بيانات غير مشروع'}\n• التاريخ: ${new Date(ts).toLocaleString('ar-EG')}`,
+              timestamp: ts,
+              link: '/teacher/security',
               isRead: false,
               category: 'admin',
               badgeLabel: 'أمن وحماية',
@@ -654,8 +664,17 @@ export async function GET(req: NextRequest) {
           });
         }
 
-        // 2.6b Intrusion / Brute-Force / Scraping Security Alerts from audit_logs (last 48h)
+        // 2.6b High-precision intrusion alerts ONLY (skip rate limits, unban actions, and scanner noise)
         const sinceIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+        const HIGH_SIGNAL_ALERT_TYPES = new Set([
+          'AUTO_DEVICE_HARDWARE_BAN',
+          'INTRUSION_PRIVILEGE_ESCALATION_ATTEMPT',
+          'INTRUSION_EXAM_ANTI_ORACLE_CHEAT',
+          'INTRUSION_DATA_EXFILTRATION_TRAP',
+          'INTRUSION_CROSS_USER_TOKEN_THEFT',
+          'EXAM_ANOMALY_FAST_SUBMIT',
+        ]);
+
         const { data: intrusionAlerts } = await supabaseAdmin
           .from('audit_logs')
           .select('id, actor_name, action_type, ip_address, details, created_at')
@@ -666,16 +685,24 @@ export async function GET(req: NextRequest) {
 
         if (intrusionAlerts && intrusionAlerts.length > 0) {
           intrusionAlerts.forEach((al: any) => {
+            if (!HIGH_SIGNAL_ALERT_TYPES.has(String(al.action_type || ''))) return;
             const d = al.details || {};
-            const alertTitle = d.title || 'تم صد محاولة مشبوهة على المنصة';
+            if (d.isExternalScanner) return;
+            const serial = typeof d.serial === 'string' ? d.serial : '';
+            if (serial.startsWith('SN-SEC-')) return;
+            // Avoid double notification if already shown in active banned_devices above
+            if (al.action_type === 'AUTO_DEVICE_HARDWARE_BAN' && serial && notifiedBannedFingerprints.has(serial)) {
+              return;
+            }
+            const alertTitle = d.title || 'تم صد محاولة غير مشروعة على المنصة';
             notifs.push({
               id: `notif_audit_sec_${al.id}`,
               type: 'security_alert',
-              title: `🚨 إنذار أمني: ${alertTitle}`,
-              message: `المصدر: ${al.actor_name || 'مستخدم'} (IP: ${al.ip_address || 'غير محدد'}) - الحدث: ${al.action_type}.`,
-              fullMessage: `تم رصد وإيقاف نشاط مريب تلقائياً بواسطة طبقات الحماية:\n• التنبيه: ${alertTitle}\n• المصدر / الحساب: ${al.actor_name || 'مستخدم مجهول'}\n• عنوان IP: ${al.ip_address || 'غير محدد'}\n• نوع الإجراء: ${al.action_type}\n• التوقيت: ${new Date(al.created_at).toLocaleString('ar-EG')}`,
+              title: `🛡️ تنبيه أمني: ${alertTitle}`,
+              message: `المصدر: ${al.actor_name || 'جهاز محظور'} (IP: ${al.ip_address || 'غير محدد'})`,
+              fullMessage: `تم رصد وإيقاف نشاط غير مشروع بواسطة طبقات الحماية:\n• التنبيه: ${alertTitle}\n• المصدر / الحساب: ${al.actor_name || 'مستخدم'}\n• عنوان IP: ${al.ip_address || 'غير محدد'}\n• نوع الإجراء: ${al.action_type}\n• التوقيت: ${new Date(al.created_at).toLocaleString('ar-EG')}`,
               timestamp: al.created_at,
-              link: '/teacher/students?tab=banned',
+              link: '/teacher/security',
               isRead: false,
               category: 'admin',
               badgeLabel: 'إنذار أمني',

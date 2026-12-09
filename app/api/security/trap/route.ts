@@ -33,14 +33,30 @@ async function handleTrap(req: NextRequest) {
     120
   );
   const rawUa = sanitizePlainText(req.headers.get('user-agent') || '', 120);
-  const isExternalScanner = !session?.id && !device.primaryFingerprint && !device.deviceSerial;
+  const hasRealDeviceOrUser = Boolean(
+    session?.id || device.primaryFingerprint || device.deviceSerial || device.hardwareSignature
+  );
+
+  // Anonymous internet vulnerability bots probing /.env or /wp-login.php are silently blocked (HTTP 403)
+  // without polluting banned_devices or bombarding the Teacher with useless alerts!
+  if (!hasRealDeviceOrUser) {
+    return NextResponse.json(
+      {
+        success: false,
+        banned: false,
+        code: 'RESTRICTED_PATH',
+        message: 'Forbidden',
+      },
+      { status: 403 }
+    );
+  }
 
   const detailedReason = session?.id
-    ? `محاولة وصول غير مصرح بها (${session.fullName}) إلى المسار المحظور (${targetPath})`
-    : `فحص بوت خارجي غير مسجل استهدف (${targetPath})${rawUa ? ` · [${rawUa.slice(0, 60)}]` : ''}`;
+    ? `محاولة استغلال أو سحب بيانات غير مشروعة من (${session.fullName}) على المسار (${targetPath})`
+    : `رصد جهاز يحاول الوصول إلى مسار إداري أو تسريب بيانات (${targetPath})`;
 
   const result = await recordIntrusionSignal({
-    signal: 'HONEYPOT_TRAP',
+    signal: 'DATA_EXFILTRATION_TRAP',
     reason: detailedReason,
     actorId: session?.id || null,
     actorName: session?.fullName || null,
@@ -51,7 +67,7 @@ async function handleTrap(req: NextRequest) {
       path: targetPath,
       userAgent: rawUa || 'غير متوفر',
       method: req.method,
-      isExternalScanner,
+      isExternalScanner: false,
     },
   });
 
@@ -59,8 +75,10 @@ async function handleTrap(req: NextRequest) {
     {
       success: false,
       banned: result.autoBanned,
-      code: 'DEVICE_BANNED',
-      message: 'تم رفض الوصول وحظر الجهاز نهائياً لرصد نشاط اختراق أو سحب بيانات غير مصرح به.',
+      code: result.autoBanned ? 'DEVICE_BANNED' : 'FORBIDDEN',
+      message: result.autoBanned
+        ? 'تم رفض الوصول وحظر الجهاز نهائياً لرصد محاولة سحب بيانات غير مشروعة.'
+        : 'تم رفض الوصول لأسباب أمنية.',
     },
     { status: 403 }
   );
@@ -68,9 +86,9 @@ async function handleTrap(req: NextRequest) {
   if (result.autoBanned) {
     await clearServerSessionCookie().catch(() => {});
     const token = await signDeviceBanPayload({
-      serial: result.serial || 'SN-SEC-LOCKED',
+      serial: result.serial || device.deviceSerial || 'SN-MR-LOCKED',
       fingerprint: device.primaryFingerprint || result.serial || 'TRAP',
-      reason: 'رصد محاولة سحب بيانات أو الوصول لمسار محظور آلياً.',
+      reason: 'رصد محاولة سحب بيانات أو الوصول لمسار إداري محظور.',
     });
     const opts = await buildHardwareBanCookieOpts(60 * 60 * 24 * 365 * 5);
     res.cookies.set(DEVICE_BAN_COOKIE_NAME, token, opts);

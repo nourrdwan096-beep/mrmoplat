@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import { getServerSession, setHardwareBanCookieServer } from '@/lib/serverAuth';
-import { verifyDocumentAccessToken } from '@/lib/sessionCrypto';
+import { verifyDocumentAccessTokenDetailed } from '@/lib/sessionCrypto';
 import { checkAndConsumeRateLimit, getRequestRiskSignals, isValidUuid, recordIntrusionSignal } from '@/lib/securityGuard';
 import {
   checkStudentDocumentAccessServer,
@@ -29,12 +29,13 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'يجب تسجيل الدخول أولاً للوصول إلى الملفات' }, { status: 401 });
     }
 
-    const payload = await verifyDocumentAccessToken(token);
-    if (!payload) {
-      if (token.includes('.')) {
+    const verification = await verifyDocumentAccessTokenDetailed(token);
+    if (!verification.valid) {
+      // Only flag cryptographic signature tampering; NEVER penalize normal link expiration!
+      if (verification.reason === 'invalid_signature') {
         const intr = await recordIntrusionSignal({
           signal: 'FORGED_TOKEN_TAMPER',
-          reason: 'محاولة الوصول إلى ملزمة بتوقيع رقمي مزور أو منتهي تم التلاعب به',
+          reason: 'محاولة الوصول إلى ملزمة بتوقيع رقمي مزور تم التلاعب بمحتواه',
           actorId: session.id,
           actorName: session.fullName,
           actorRole: session.role,
@@ -44,17 +45,22 @@ export async function GET(req: NextRequest) {
           await setHardwareBanCookieServer({
             serial: intr.serial || 'SN-MR-DOCBAN',
             fingerprint: intr.serial || session.id,
-            reason: 'محاولة تلاعب متكرر بتوقيع الروابط المحمية',
+            reason: 'محاولة تلاعب وتزوير لتوقيع الملفات المحمية',
           }).catch(() => {});
         }
       }
-      return NextResponse.json({ success: false, error: 'انتهت صلاحية رابط الوصول أو التوقيع غير صالح' }, { status: 401 });
+      return NextResponse.json(
+        { success: false, error: 'انتهت صلاحية رابط الوصول — أعد فتح الدرس لتجديد الرابط' },
+        { status: 401 }
+      );
     }
+
+    const payload = verification.payload;
 
     if (!session.isStaff && payload.userId !== session.id) {
       const intr = await recordIntrusionSignal({
         signal: 'CROSS_USER_TOKEN_THEFT',
-        reason: 'محاولة استخدام رابط ملزمة خاص بحساب طالب آخر',
+        reason: 'محاولة استخدام رابط ملزمة مسجل لحساب طالب آخر',
         actorId: session.id,
         actorName: session.fullName,
         actorRole: session.role,
@@ -64,7 +70,7 @@ export async function GET(req: NextRequest) {
         await setHardwareBanCookieServer({
           serial: intr.serial || 'SN-MR-DOCBAN',
           fingerprint: intr.serial || session.id,
-          reason: 'محاولة مشاركة أو سرقة روابط ملازم بين حسابات مختلفة',
+          reason: 'محاولة سرقة أو نقل روابط ملازم خاصة بحساب آخر',
         }).catch(() => {});
       }
       return NextResponse.json({ success: false, error: 'هذا الرابط مخصص لحساب طالب آخر' }, { status: 403 });
@@ -73,14 +79,7 @@ export async function GET(req: NextRequest) {
     if (!session.isStaff && payload.uaHash && payload.uaHash !== 'unknown') {
       const { uaHash } = await getRequestRiskSignals(req);
       if (uaHash !== 'unknown' && uaHash !== payload.uaHash) {
-        await recordIntrusionSignal({
-          signal: 'CROSS_USER_TOKEN_THEFT',
-          reason: 'محاولة نقل رابط ملف محمي واستخدامه من متصفح أو بيئة مختلفة',
-          actorId: session.id,
-          actorName: session.fullName,
-          actorRole: session.role,
-          req,
-        }).catch(() => {});
+        // Deny cleanly (e.g., download manager / browser change) without triggering an intrusion ban
         return NextResponse.json(
           { success: false, error: 'هذا الرابط مقيد بمتصفح الجلسة الحالية فقط — أعد فتح الدرس لتوليد رابط جديد.' },
           { status: 403 }
@@ -95,12 +94,11 @@ export async function GET(req: NextRequest) {
     const rl = await checkAndConsumeRateLimit({
       scope: 'doc_access',
       identifier: session.id,
-      maxAttempts: 40,
+      maxAttempts: 45,
       windowMs: 5 * 60 * 1000,
-      blockDurationMs: 5 * 60 * 1000,
+      blockDurationMs: 3 * 60 * 1000,
       persistToAudit: true,
-      alertOnBlock: true,
-      alertTitle: 'محاولات سحب متكررة للملازم والملفات التعليمية',
+      alertOnBlock: false,
       actorId: session.id,
       actorName: session.fullName,
       actorRole: session.role,
@@ -109,17 +107,18 @@ export async function GET(req: NextRequest) {
     if (!rl.allowed) {
       const intr = await recordIntrusionSignal({
         signal: 'SCRAPING_BURST_AFTER_429',
-        reason: 'سحب مكثف وسريع للملازم والملفات بعد تجاوز الحد الأمني',
+        reason: 'سحب آلي متكرر للملازم والملفات بعد تجاوز الحد الآمن',
         actorId: session.id,
         actorName: session.fullName,
         actorRole: session.role,
+        skipAuditOnLowScore: true,
         req,
       }).catch(() => ({ autoBanned: false, serial: '' }));
       if (intr.autoBanned) {
         await setHardwareBanCookieServer({
           serial: intr.serial || 'SN-MR-SCRAPE',
           fingerprint: intr.serial || session.id,
-          reason: 'رصد محاولة سحب آلي مكثف للملازم التعليمية',
+          reason: 'رصد أداة سحب آلي مكثف للملازم التعليمية',
         }).catch(() => {});
       }
       return NextResponse.json(

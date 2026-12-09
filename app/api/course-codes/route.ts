@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseServer';
 import {
+  getServerSession,
   requireStaffSession,
   verifySameOriginRequest,
   canAssistantAccessCoursePerm,
   canAssistantAccessAnyCoursePerm,
+  setHardwareBanCookieServer,
 } from '@/lib/serverAuth';
-import { checkAndConsumeRateLimit, isValidUuid } from '@/lib/securityGuard';
+import { checkAndConsumeRateLimit, isValidUuid, recordIntrusionSignal } from '@/lib/securityGuard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -16,6 +18,24 @@ export async function GET(req: NextRequest) {
   try {
     const staff = await requireStaffSession();
     if (!staff) {
+      const session = await getServerSession();
+      if (session && session.role === 'student') {
+        const intr = await recordIntrusionSignal({
+          signal: 'PRIVILEGE_ESCALATION_ATTEMPT',
+          reason: `محاولة غير مشروعة من (${session.fullName}) لسحب أكواد تفعيل الكورسات الخاصة بالإدارة`,
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+          req,
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-PRIV',
+            fingerprint: intr.serial || session.id,
+            reason: 'محاولة سحب أكواد التفعيل الخاصة بالمنصة',
+          }).catch(() => {});
+        }
+      }
       return NextResponse.json({ success: false, error: 'Unauthorized', codes: [] }, { status: 401 });
     }
 
@@ -71,6 +91,24 @@ export async function POST(req: NextRequest) {
     }
     const staff = await requireStaffSession();
     if (!staff) {
+      const session = await getServerSession();
+      if (session && session.role === 'student') {
+        const intr = await recordIntrusionSignal({
+          signal: 'PRIVILEGE_ESCALATION_ATTEMPT',
+          reason: `محاولة تزوير وإضافة أكواد تفعيل كورسات بدون صلاحية (${session.fullName})`,
+          actorId: session.id,
+          actorName: session.fullName,
+          actorRole: session.role,
+          req,
+        }).catch(() => ({ autoBanned: false, serial: '' }));
+        if (intr.autoBanned) {
+          await setHardwareBanCookieServer({
+            serial: intr.serial || 'SN-MR-PRIV',
+            fingerprint: intr.serial || session.id,
+            reason: 'محاولة تزوير وإصدار أكواد تفعيل غير مشروعة',
+          }).catch(() => {});
+        }
+      }
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 

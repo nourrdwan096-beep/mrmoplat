@@ -137,11 +137,17 @@ export async function GET(req: NextRequest) {
       let category: 'auto_ban' | 'scraping' | 'trap' | 'exam' | 'auth' = 'auth';
       if (actionType.includes('AUTO_DEVICE_HARDWARE_BAN') || actionType.includes('MANUAL_DEVICE_HARDWARE_BAN')) {
         category = 'auto_ban';
-      } else if (actionType.includes('HONEYPOT')) {
+      } else if (actionType.includes('HONEYPOT') || actionType.includes('DATA_EXFILTRATION_TRAP')) {
         category = 'trap';
       } else if (actionType.includes('EXAM')) {
         category = 'exam';
-      } else if (actionType.includes('DOC_ACCESS') || actionType.includes('SCRAP') || actionType.includes('CROSS_USER')) {
+      } else if (
+        actionType.includes('DOC_ACCESS') ||
+        actionType.includes('SCRAP') ||
+        actionType.includes('CROSS_USER') ||
+        actionType.includes('PRIVILEGE_ESCALATION') ||
+        actionType.includes('FORGED_TOKEN')
+      ) {
         category = 'scraping';
       }
 
@@ -375,12 +381,12 @@ export async function POST(req: NextRequest) {
       const query = sanitizePlainText(body?.query, 160);
       if (!query || query.length < 3) {
         return NextResponse.json(
-          { success: false, error: 'يرجى إدخال سيريال الجهاز أو البصمة أو عنوان الشبكة (IP)' },
+          { success: false, error: 'يرجى إدخال سيريال الجهاز أو البصمة أو اسم الطالب أو عنوان الشبكة (IP)' },
           { status: 400 }
         );
       }
 
-      const [{ data: fpMatches }, { data: ipMatches }] = await Promise.all([
+      const [{ data: fpMatches }, { data: ipMatches }, { data: actorAlerts }] = await Promise.all([
         supabaseAdmin
           .from('banned_devices')
           .select('id, device_fingerprint, ip_address, user_agent, reason, created_at')
@@ -391,9 +397,38 @@ export async function POST(req: NextRequest) {
           .select('id, device_fingerprint, ip_address, user_agent, reason, created_at')
           .eq('ip_address', query)
           .limit(30),
+        supabaseAdmin
+          .from('audit_logs')
+          .select('actor_name, details')
+          .eq('target_entity', 'security_alert')
+          .in('action_type', ['AUTO_DEVICE_HARDWARE_BAN', 'MANUAL_DEVICE_HARDWARE_BAN'])
+          .ilike('actor_name', `%${query}%`)
+          .order('created_at', { ascending: false })
+          .limit(15),
       ]);
 
-      const directRows = [...(fpMatches || []), ...(ipMatches || [])];
+      const actorMatchedFps = new Set<string>();
+      for (const al of actorAlerts || []) {
+        const d = (al as any)?.details || {};
+        if (typeof d.serial === 'string' && d.serial) actorMatchedFps.add(d.serial);
+        if (Array.isArray(d.fingerprints)) {
+          for (const f of d.fingerprints) {
+            if (typeof f === 'string' && f) actorMatchedFps.add(f);
+          }
+        }
+      }
+
+      let nameMatchedRows: any[] = [];
+      if (actorMatchedFps.size > 0) {
+        const { data: rowsByActor } = await supabaseAdmin
+          .from('banned_devices')
+          .select('id, device_fingerprint, ip_address, user_agent, reason, created_at')
+          .in('device_fingerprint', Array.from(actorMatchedFps))
+          .limit(30);
+        nameMatchedRows = rowsByActor || [];
+      }
+
+      const directRows = [...(fpMatches || []), ...(ipMatches || []), ...nameMatchedRows];
       if (directRows.length === 0) {
         return NextResponse.json(
           { success: false, error: `لم يتم العثور على أي جهاز محظور يطابق (${query}).` },
@@ -500,7 +535,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, deletedCount });
     }
 
-    // Require Master Key unlock for platform-wide lockdown / manual hardware ban / alert purge
+    if (action === 'clear_alerts') {
+      const mode = body?.mode === 'all' ? 'all' : 'old';
+      let query = supabaseAdmin
+        .from('audit_logs')
+        .delete()
+        .eq('target_entity', 'security_alert');
+
+      if (mode !== 'all') {
+        query = query.lt('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+      }
+      await query;
+      return NextResponse.json({ success: true, mode });
+    }
+
+    // Require Master Key unlock for platform-wide lockdown / manual hardware ban / session revocation
     const isUnlocked = await isMasterUnlockVerified();
     if (!isUnlocked) {
       return NextResponse.json(
@@ -556,15 +605,6 @@ export async function POST(req: NextRequest) {
         severity: 'high',
         req,
       });
-      return NextResponse.json({ success: true });
-    }
-
-    if (action === 'clear_alerts') {
-      await supabaseAdmin
-        .from('audit_logs')
-        .delete()
-        .eq('target_entity', 'security_alert')
-        .lt('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
       return NextResponse.json({ success: true });
     }
 

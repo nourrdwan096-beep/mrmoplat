@@ -50,8 +50,7 @@ export async function POST(req: NextRequest) {
         windowMs: 15 * 60 * 1000,
         blockDurationMs: 15 * 60 * 1000,
         persistToAudit: true,
-        alertOnBlock: true,
-        alertTitle: 'محاولات متكررة لتخمين أكواد التفعيل',
+        alertOnBlock: false,
         actorId: session.id,
         actorName: session.fullName,
         actorRole: session.role,
@@ -64,8 +63,7 @@ export async function POST(req: NextRequest) {
         windowMs: 15 * 60 * 1000,
         blockDurationMs: 15 * 60 * 1000,
         persistToAudit: false,
-        alertOnBlock: true,
-        alertTitle: 'محاولات تخمين أكواد تفعيل من عنوان شبكة واحد',
+        alertOnBlock: false,
         actorId: session.id,
         actorName: session.fullName,
         actorRole: session.role,
@@ -76,10 +74,11 @@ export async function POST(req: NextRequest) {
       const waitSec = Math.max(userRl.retryAfterSeconds, ipRl.retryAfterSeconds, 60);
       await recordIntrusionSignal({
         signal: 'SCRAPING_BURST_AFTER_429',
-        reason: 'استمرار محاولات تخمين أكواد الشحن بعد تجاوز حد الأمان',
+        reason: 'استمرار محاولات تخمين أكواد الشحن بشكل آلي بعد تجاوز حد الأمان',
         actorId: session.id,
         actorName: session.fullName,
         actorRole: session.role,
+        skipAuditOnLowScore: true,
         device: {
           primaryFingerprint: deviceContext?.primaryFingerprint,
           deviceSerial: deviceContext?.deviceSerial,
