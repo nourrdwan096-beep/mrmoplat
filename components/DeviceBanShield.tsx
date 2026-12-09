@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ShieldBan, RefreshCw, Lock, AlertOctagon } from 'lucide-react';
+import { ShieldBan, RefreshCw, Lock, AlertOctagon, Copy, Check } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 
 interface BanState {
@@ -172,14 +172,21 @@ export default function DeviceBanShield({ children }: { children: React.ReactNod
     return readCachedBanFromStorage();
   });
   const [isRechecking, setIsRechecking] = useState(false);
+  const [recheckStatus, setRecheckStatus] = useState<string | null>(null);
+  const [copiedSerial, setCopiedSerial] = useState(false);
   const loggedOutOnBanRef = useRef(false);
+  const isBannedRef = useRef(Boolean(banState?.banned));
 
-  const verifyWithServer = useCallback(async () => {
-    if (typeof window === 'undefined') return;
+  useEffect(() => {
+    isBannedRef.current = Boolean(banState?.banned);
+  }, [banState?.banned]);
+
+  const verifyWithServer = useCallback(async (): Promise<boolean> => {
+    if (typeof window === 'undefined') return false;
     if (isTeacherAccount) {
       setBanState(null);
       await clearAllBanVaults();
-      return;
+      return false;
     }
 
     try {
@@ -202,13 +209,14 @@ export default function DeviceBanShield({ children }: { children: React.ReactNod
         }),
       });
 
-      if (!res.ok) return;
+      if (!res.ok) return isBannedRef.current;
       const data = await res.json();
 
       if (data?.exempt) {
         setBanState(null);
+        setRecheckStatus(null);
         await clearAllBanVaults();
-        return;
+        return false;
       }
 
       if (data?.banned) {
@@ -226,14 +234,17 @@ export default function DeviceBanShield({ children }: { children: React.ReactNod
             await logout();
           } catch {}
         }
-        return;
+        return true;
       }
 
       // Server explicitly confirmed device is NOT banned (e.g., Teacher unbanned it!)
       setBanState(null);
+      setRecheckStatus(null);
       await clearAllBanVaults();
+      return false;
     } catch {
       // Fail open on transient network hiccups unless local ban vault is active
+      return isBannedRef.current;
     }
   }, [currentRole, isTeacherAccount, logout]);
 
@@ -273,17 +284,56 @@ export default function DeviceBanShield({ children }: { children: React.ReactNod
     };
   }, [isTeacherAccount, verifyWithServer]);
 
+  // Automatic silent background polling while locked so unbanning from Teacher Radar unlocks immediately
+  const isLocked = Boolean(!isTeacherAccount && banState?.banned);
+  useEffect(() => {
+    if (!isLocked) return;
+
+    const intervalId = window.setInterval(() => {
+      verifyWithServer();
+    }, 15000);
+
+    const handleFocusCheck = () => {
+      if (document.visibilityState === 'visible') {
+        verifyWithServer();
+      }
+    };
+
+    window.addEventListener('focus', handleFocusCheck);
+    document.addEventListener('visibilitychange', handleFocusCheck);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocusCheck);
+      document.removeEventListener('visibilitychange', handleFocusCheck);
+    };
+  }, [isLocked, verifyWithServer]);
+
   const handleRecheck = async () => {
     setIsRechecking(true);
+    setRecheckStatus(null);
     try {
-      await verifyWithServer();
+      const stillBanned = await verifyWithServer();
+      if (stillBanned) {
+        setRecheckStatus('ما زال الحظر سارياً على هذا الجهاز من الخادم. أرسل السيريال أعلاه للمعلم لرفعه.');
+      }
     } finally {
       setIsRechecking(false);
     }
   };
 
+  const handleCopySerial = async () => {
+    if (!banState?.serial) return;
+    try {
+      await navigator.clipboard.writeText(banState.serial);
+      setCopiedSerial(true);
+      window.setTimeout(() => setCopiedSerial(false), 2500);
+    } catch {
+      setCopiedSerial(false);
+    }
+  };
+
   // Strict exemption for Teacher / Super Admin
-  if (!isTeacherAccount && banState?.banned) {
+  if (isLocked && banState) {
     let formattedDate = '';
     try {
       formattedDate = new Date(banState.bannedAt).toLocaleString('ar-EG', {
@@ -332,11 +382,19 @@ export default function DeviceBanShield({ children }: { children: React.ReactNod
             </div>
 
             <div className="pt-2.5 border-t border-zinc-900 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <span className="text-zinc-500 font-bold">السيريال المحظور: </span>
-                <span className="font-mono font-black text-zinc-200 tabular-nums" dir="ltr">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-zinc-500 font-bold">السيريال المحظور:</span>
+                <span className="font-mono font-black text-zinc-200 tabular-nums select-text" dir="ltr">
                   {banState.serial}
                 </span>
+                <button
+                  type="button"
+                  onClick={handleCopySerial}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-bold text-zinc-200 transition-colors"
+                >
+                  {copiedSerial ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedSerial ? 'تم النسخ' : 'نسخ السيريال'}</span>
+                </button>
               </div>
               {formattedDate && (
                 <div className="text-[11px] text-zinc-500 font-bold tabular-nums">
@@ -347,8 +405,14 @@ export default function DeviceBanShield({ children }: { children: React.ReactNod
           </div>
 
           <p className="text-[11px] text-zinc-500 font-bold leading-relaxed">
-            تنبيه: تغيير الحساب أو البريد الإلكتروني أو مسح بيانات المتصفح أو تبديل الشبكة لن يرفع الحظر عن هذا الجهاز الفعلي، ولا يُرفع الإغلاق إلا بقرار مباشر من المعلم.
+            تنبيه: تغيير الحساب أو البريد الإلكتروني أو مسح بيانات المتصفح أو تبديل الشبكة لن يرفع الحظر عن هذا الجهاز الفعلي، ولا يُرفع الإغلاق إلا بقرار مباشر من المعلم (ويُفتح تلقائياً فور رفع الحظر).
           </p>
+
+          {recheckStatus && (
+            <div className="px-3 py-2.5 rounded-xl bg-red-950/50 border border-red-900/60 text-xs font-bold text-red-300">
+              {recheckStatus}
+            </div>
+          )}
 
           <button
             type="button"

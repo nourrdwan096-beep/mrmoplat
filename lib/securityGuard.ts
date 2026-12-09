@@ -666,6 +666,36 @@ export async function recordIntrusionSignal(params: {
   return { autoBanned: false, score: nextScore };
 }
 
+export function clearSecurityStateForDeviceServer(identifiers: Array<string | null | undefined>): void {
+  const cleanKeys = identifiers
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter((v) => v.length >= 3);
+
+  for (const key of cleanKeys) {
+    const lower = key.toLowerCase();
+    intrusionStore.delete(key);
+    intrusionStore.delete(lower);
+
+    for (const storeKey of Array.from(intrusionStore.keys())) {
+      if (storeKey === key || storeKey.startsWith(`${key}:`) || storeKey.toLowerCase() === lower) {
+        intrusionStore.delete(storeKey);
+      }
+    }
+
+    for (const tpKey of Array.from(tarpitStore.keys())) {
+      if (tpKey.endsWith(`:${lower}`)) {
+        tarpitStore.delete(tpKey);
+      }
+    }
+
+    for (const rlKey of Array.from(rateLimitStore.keys())) {
+      if (rlKey.endsWith(`:${lower}`)) {
+        rateLimitStore.delete(rlKey);
+      }
+    }
+  }
+}
+
 // =========================================================================
 // EMERGENCY LOCKDOWN MODE CONFIG (Cached 15s for zero latency)
 // =========================================================================

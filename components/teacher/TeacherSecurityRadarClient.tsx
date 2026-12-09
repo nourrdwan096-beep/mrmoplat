@@ -44,6 +44,11 @@ interface BannedDeviceRow {
   userAgentHash: string | null;
   reason: string;
   isBotScanner?: boolean;
+  isAutoBan?: boolean;
+  linkedActorId?: string | null;
+  linkedActorName?: string | null;
+  linkedSerial?: string | null;
+  siblingFingerprints?: string[];
   sourceLabel?: string;
   createdAt: string;
 }
@@ -84,7 +89,7 @@ export default function TeacherSecurityRadarClient() {
   const [busyAction, setBusyAction] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Master Key Unlock
+  // Master Key Unlock (only needed for lockdown & manual hardware ban / alert purge)
   const [masterKeyInput, setMasterKeyInput] = useState('');
   const [unlocking, setUnlocking] = useState(false);
 
@@ -93,6 +98,10 @@ export default function TeacherSecurityRadarClient() {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [deviceSourceFilter, setDeviceSourceFilter] = useState<'all' | 'real' | 'bots'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Quick Unban by Serial / Fingerprint / IP
+  const [quickUnbanQuery, setQuickUnbanQuery] = useState('');
+  const [confirmBulkAction, setConfirmBulkAction] = useState<'bots' | 'auto_all' | null>(null);
 
   // Manual Hardware Ban Form
   const [banIdentifier, setBanIdentifier] = useState('');
@@ -127,7 +136,10 @@ export default function TeacherSecurityRadarClient() {
     loadRadar();
   }, [loadRadar]);
 
-  const sendRadarAction = async (payload: Record<string, unknown>, successMsg: string) => {
+  const sendRadarAction = async (
+    payload: Record<string, unknown>,
+    buildSuccessMsg: string | ((json: Record<string, unknown>) => string)
+  ) => {
     setBusyAction(true);
     setFeedback(null);
     try {
@@ -145,7 +157,8 @@ export default function TeacherSecurityRadarClient() {
         setFeedback({ type: 'error', text: json?.error || 'تعذر تنفيذ الإجراء الأمني.' });
         return false;
       }
-      setFeedback({ type: 'success', text: successMsg });
+      const msg = typeof buildSuccessMsg === 'function' ? buildSuccessMsg(json) : buildSuccessMsg;
+      setFeedback({ type: 'success', text: msg });
       await loadRadar();
       return true;
     } catch {
@@ -174,13 +187,29 @@ export default function TeacherSecurityRadarClient() {
       const json = await res.json();
       if (res.ok && json?.success) {
         setMasterKeyInput('');
-        setFeedback({ type: 'success', text: 'تم فتح أدوات التحكم الأمني للمعلم بنجاح.' });
+        setFeedback({ type: 'success', text: 'تم فتح أدوات التحكم الحساسة للمعلم بنجاح.' });
         await loadRadar();
       } else {
         setFeedback({ type: 'error', text: json?.error || 'كلمة السر الرئيسية غير صحيحة.' });
       }
     } finally {
       setUnlocking(false);
+    }
+  };
+
+  const handleQuickUnban = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const query = quickUnbanQuery.trim();
+    if (query.length < 3) return;
+    const ok = await sendRadarAction(
+      { action: 'unban_by_search', query },
+      (json) => {
+        const count = Number(json?.deletedCount || 1);
+        return `تم رفع الحظر بالكامل عن (${query}) ومسح ${count} من البصمات والسجلات المرتبطة به.`;
+      }
+    );
+    if (ok) {
+      setQuickUnbanQuery('');
     }
   };
 
@@ -227,10 +256,18 @@ export default function TeacherSecurityRadarClient() {
       return (
         d.deviceFingerprint.toLowerCase().includes(q) ||
         d.reason.toLowerCase().includes(q) ||
-        (d.ipAddress || '').toLowerCase().includes(q)
+        (d.ipAddress || '').toLowerCase().includes(q) ||
+        (d.linkedSerial || '').toLowerCase().includes(q) ||
+        (d.linkedActorName || '').toLowerCase().includes(q) ||
+        (d.siblingFingerprints || []).some((fp) => fp.toLowerCase().includes(q))
       );
     });
   }, [data?.bannedDevices, deviceSourceFilter, searchQuery]);
+
+  const autoBannedCount = useMemo(
+    () => (data?.bannedDevices || []).filter((d) => d.isAutoBan).length,
+    [data?.bannedDevices]
+  );
 
   const formatDate = (iso: string) => {
     try {
@@ -267,7 +304,7 @@ export default function TeacherSecurityRadarClient() {
             رادار الأمان وحماية المنصة
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium">
-            مراقبة حية لمحاولات سحب البيانات وفخاخ المخترقين والأجهزة المحظورة نهائياً — دون أي تأثير على تجربة الطلاب أو الطاقم الإداري.
+            مراقبة حية لمحاولات سحب البيانات وفخاخ المخترقين، مع نظام متكامل لرفع الحظر عن الأجهزة المحظورة تلقائياً بضغطة واحدة.
           </p>
         </div>
 
@@ -309,7 +346,7 @@ export default function TeacherSecurityRadarClient() {
         </div>
       )}
 
-      {/* Master Key Unlock Banner (Required before mutating security controls) */}
+      {/* Master Key Unlock Banner (For Lockdown, Manual Ban & Alert Purge) */}
       {data && !data.masterUnlocked && (
         <form
           onSubmit={handleUnlockMaster}
@@ -321,10 +358,10 @@ export default function TeacherSecurityRadarClient() {
             </div>
             <div className="space-y-1">
               <h2 className="text-sm font-black text-slate-900 dark:text-white">
-                أدوات التحكم الحساسة مقفلة بكلمة السر الرئيسية
+                أدوات الحظر اليدوي والإغلاق الطارئ مقفلة بكلمة السر الرئيسية
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400 font-medium">
-                يمكنك تصفح التنبيهات والأجهزة المحظورة الآن، ولتفعيل الحماية القصوى أو حظر/رفع حظر جهاز يرجى إدخال كلمة السر الرئيسية للمعلم.
+                يمكنك الآن تصفح السجلات ورفع الحظر عن أي جهاز مباشرة دون انتظار؛ ولتفعيل الحماية القصوى أو تنفيذ حظر يدوي يرجى إدخال كلمة السر الرئيسية للمعلم.
               </p>
             </div>
           </div>
@@ -495,7 +532,7 @@ export default function TeacherSecurityRadarClient() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="بحث بالسيريال، السبب، أو IP..."
+              placeholder="بحث بالسيريال، الاسم، السبب، أو IP..."
               className="w-full pr-9 pl-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-violet-500"
             />
           </div>
@@ -621,14 +658,14 @@ export default function TeacherSecurityRadarClient() {
           </div>
         ) : (
           <div className="space-y-5">
-            {/* Reassuring Real vs External Bot Breakdown Bar */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            {/* Reassuring Real vs External Bot Breakdown Bar + Bulk Auto-Unban Controls */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <div className="space-y-1 text-xs">
                 <div className="font-black text-slate-900 dark:text-white">
-                  تصنيف السجل: أجهزة حقيقية/طلاب ({summary.realDeviceBansCount ?? 0}) · بوتات فحص إنترنت خارجية ({summary.externalBotBansCount ?? 0})
+                  تصنيف السجل: أجهزة حقيقية/طلاب ({summary.realDeviceBansCount ?? 0}) · بوتات فحص إنترنت خارجية ({summary.externalBotBansCount ?? 0}) · حظر تلقائي ({autoBannedCount})
                 </div>
                 <p className="text-slate-500 dark:text-slate-400 font-medium">
-                  السجلات التي تبدأ بـ <span className="font-mono font-bold" dir="ltr">SN-SEC-</span> هي بوتات فحص آلية من الإنترنت حاولت فتح ملفات سيرفر سرية مثل <span className="font-mono" dir="ltr">/.env</span> أو <span className="font-mono" dir="ltr">/wp-login.php</span> وليست لطلاب يذاكرون أو يمتحنون.
+                  السجلات التي تبدأ بـ <span className="font-mono font-bold" dir="ltr">SN-SEC-</span> هي بوتات فحص آلية من الإنترنت. وعند رفع الحظر عن أي جهاز يتم مسح جميع البصمات المرتبطة به وتصفير مؤشر الخطورة تلقائياً.
                 </p>
               </div>
 
@@ -657,24 +694,117 @@ export default function TeacherSecurityRadarClient() {
                   </button>
                 </div>
 
-                {(summary.externalBotBansCount ?? 0) > 0 && data?.masterUnlocked && (
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() =>
-                      sendRadarAction(
-                        { action: 'clear_external_bot_bans' },
-                        'تم تنظيف جميع سجلات البوتات الخارجية (SN-SEC) بنجاح دون المساس بأي جهاز آخر.'
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-black transition-colors disabled:opacity-50"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>تنظيف البوتات الخارجية</span>
-                  </button>
+                {(summary.externalBotBansCount ?? 0) > 0 && (
+                  confirmBulkAction === 'bots' ? (
+                    <div className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-1">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={async () => {
+                          await sendRadarAction(
+                            { action: 'clear_external_bot_bans' },
+                            (json) =>
+                              `تم تنظيف ${Number(json?.deletedCount || 0)} من سجلات البوتات الخارجية بنجاح.`
+                          );
+                          setConfirmBulkAction(null);
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-black disabled:opacity-50"
+                      >
+                        تأكيد تنظيف البوتات
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkAction(null)}
+                        className="px-2 py-1 rounded-md text-slate-600 dark:text-slate-300 text-xs font-bold"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => setConfirmBulkAction('bots')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-black transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>تنظيف البوتات الخارجية</span>
+                    </button>
+                  )
+                )}
+
+                {autoBannedCount > 0 && (
+                  confirmBulkAction === 'auto_all' ? (
+                    <div className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-lg p-1">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={async () => {
+                          await sendRadarAction(
+                            { action: 'unban_all_auto_bans' },
+                            (json) =>
+                              `تم رفع الحظر التلقائي عن ${Number(json?.deletedCount || 0)} سجل جهاز بنجاح مع الإبقاء على الحظر اليدوي.`
+                          );
+                          setConfirmBulkAction(null);
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
+                      >
+                        تأكيد رفع كل الحظر التلقائي
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkAction(null)}
+                        className="px-2 py-1 rounded-md text-slate-600 dark:text-slate-300 text-xs font-bold"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => setConfirmBulkAction('auto_all')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-colors disabled:opacity-50"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>رفع الحظر عن كل الأجهزة المحظورة تلقائياً</span>
+                    </button>
+                  )
                 )}
               </div>
             </div>
+
+            {/* Quick Unban Card by Serial, Fingerprint, or IP */}
+            <form
+              onSubmit={handleQuickUnban}
+              className="bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+            >
+              <div className="md:col-span-9 space-y-1">
+                <label className="text-xs font-black text-emerald-900 dark:text-emerald-300 block">
+                  رفع الحظر السريع بالسيريال أو البصمة أو عنوان الشبكة (IP)
+                </label>
+                <input
+                  type="text"
+                  value={quickUnbanQuery}
+                  onChange={(e) => setQuickUnbanQuery(e.target.value)}
+                  disabled={busyAction}
+                  placeholder="الصق هنا السيريال الظاهر لدى الطالب (SN-MR-...) أو بصمة الجهاز أو الـ IP"
+                  dir="ltr"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                />
+              </div>
+
+              <div className="md:col-span-3">
+                <button
+                  type="submit"
+                  disabled={busyAction || quickUnbanQuery.trim().length < 3}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                >
+                  <Unlock className="w-4 h-4" />
+                  <span>رفع الحظر الآن</span>
+                </button>
+              </div>
+            </form>
 
             {/* Manual Hardware Ban Form */}
             <form
@@ -683,7 +813,7 @@ export default function TeacherSecurityRadarClient() {
             >
               <div className="md:col-span-4 space-y-1">
                 <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
-                  سيريال الجهاز أو بصمته (SN-MR-...)
+                  حظر يدوي — سيريال الجهاز أو بصمته (SN-MR-...)
                 </label>
                 <input
                   type="text"
@@ -745,20 +875,35 @@ export default function TeacherSecurityRadarClient() {
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                     {filteredDevices.map((dev) => {
                       const isConfirming = confirmUnbanId === dev.id;
+                      const siblingCount = dev.siblingFingerprints?.length || 1;
                       return (
                         <tr key={dev.id} className="hover:bg-slate-50 dark:hover:bg-slate-950/60">
                           <td className="py-3 px-3">
                             <div className="font-mono font-black text-slate-900 dark:text-white tabular-nums" dir="ltr">
                               {dev.deviceFingerprint}
                             </div>
-                            <div
-                              className={`text-[11px] font-bold mt-0.5 ${
-                                dev.isBotScanner
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              {dev.sourceLabel || (dev.isBotScanner ? 'فحص بوت خارجي آلي (ليس طالباً)' : 'جهاز متصفح / حساب')}
+                            <div className="text-[11px] font-bold mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span
+                                className={
+                                  dev.isBotScanner
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }
+                              >
+                                {dev.sourceLabel || (dev.isBotScanner ? 'فحص بوت خارجي آلي (ليس طالباً)' : 'جهاز متصفح / حساب')}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className={dev.isAutoBan ? 'text-violet-600 dark:text-violet-400' : 'text-slate-600 dark:text-slate-400'}>
+                                {dev.isAutoBan ? 'حظر تلقائي' : 'حظر يدوي'}
+                              </span>
+                              {siblingCount > 1 && (
+                                <>
+                                  <span className="text-slate-400">·</span>
+                                  <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                    يرفع كل البصمات المرتبطة: {siblingCount}
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </td>
                           <td className="py-3 px-3 font-bold text-slate-700 dark:text-slate-300 max-w-md">
@@ -775,7 +920,7 @@ export default function TeacherSecurityRadarClient() {
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={!data?.masterUnlocked || busyAction}
+                                  disabled={busyAction}
                                   onClick={async () => {
                                     await sendRadarAction(
                                       {
@@ -783,11 +928,16 @@ export default function TeacherSecurityRadarClient() {
                                         id: dev.id,
                                         deviceFingerprint: dev.deviceFingerprint,
                                       },
-                                      `تم رفع الحظر عن (${dev.deviceFingerprint}) بنجاح.`
+                                      (json) => {
+                                        const clearedCount = Array.isArray(json?.clearedFingerprints)
+                                          ? json.clearedFingerprints.length
+                                          : Number(json?.deletedCount || 1);
+                                        return `تم رفع الحظر بالكامل عن (${dev.deviceFingerprint}) وتنظيف ${clearedCount} بصمة مرتبطة.`;
+                                      }
                                     );
                                     setConfirmUnbanId(null);
                                   }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs"
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs disabled:opacity-50"
                                 >
                                   تأكيد الرفع
                                 </button>
@@ -802,9 +952,9 @@ export default function TeacherSecurityRadarClient() {
                             ) : (
                               <button
                                 type="button"
-                                disabled={!data?.masterUnlocked || busyAction}
+                                disabled={busyAction}
                                 onClick={() => setConfirmUnbanId(dev.id)}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-black text-xs transition-colors disabled:opacity-40"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-black text-xs transition-colors disabled:opacity-40"
                               >
                                 رفع الحظر
                               </button>
