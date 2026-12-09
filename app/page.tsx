@@ -83,22 +83,22 @@ export default function HomePage() {
         
         {/* Official Subscriptions Status Notice (Compact & Refined) */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-          <div className="rounded-2xl border border-amber-500/30 bg-slate-900/90 dark:bg-slate-900/80 p-3.5 sm:p-4 shadow-lg backdrop-blur-md">
+          <div className="rounded-2xl border border-amber-300/80 dark:border-amber-500/30 bg-amber-50/90 dark:bg-slate-900/85 p-3.5 sm:p-4 shadow-sm backdrop-blur-md">
             <div className="flex flex-col lg:flex-row items-center justify-between gap-3 sm:gap-4">
               <div className="flex items-start sm:items-center gap-3 text-right flex-1 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
                   <Sparkles className="w-4 h-4" />
                 </div>
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-black text-white">
+                    <span className="text-xs font-black text-slate-900 dark:text-white">
                       تنويه هام: باب الاشتراكات المالية مغلق حالياً
                     </span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/10 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 dark:border-rose-500/30">
                       لا يتم استقبال مدفوعات الآن
                     </span>
                   </div>
-                  <p className="text-[11px] sm:text-xs text-slate-300 font-medium leading-relaxed">
+                  <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 font-medium leading-relaxed">
                     يرجى عدم إرسال أو تحويل أي مبالغ مالية في الوقت الحالي لحين فتح باب الاشتراك رسمياً. للاستفسار أو متابعة الكورسات، تواصل مباشرة مع مستر محمد رضوان.
                   </p>
                 </div>
@@ -117,7 +117,7 @@ export default function HomePage() {
 
                 <Link
                   href="#courses"
-                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs border border-slate-700 transition-colors text-center shrink-0"
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-amber-100/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-bold text-xs border border-amber-200 dark:border-slate-700 transition-colors text-center shrink-0"
                 >
                   <span>الكورسات</span>
                 </Link>

@@ -10,11 +10,14 @@ export default function manifest(): MetadataRoute.Manifest {
     start_url: '/',
     scope: '/',
     display: 'standalone',
+    display_override: ['standalone', 'minimal-ui'],
     orientation: 'portrait-primary',
-    background_color: '#020617',
+    background_color: '#f8fafc',
     theme_color: '#059669',
     dir: 'rtl',
     lang: 'ar',
+    categories: ['education', 'books'],
+    prefer_related_applications: false,
     icons: [
       {
         src: '/pwa-192x192.png',

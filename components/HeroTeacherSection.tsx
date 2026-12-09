@@ -114,10 +114,10 @@ export default function HeroTeacherSection({ onOpenRegister }: HeroTeacherSectio
               <div className="absolute -inset-2 rounded-3xl bg-gradient-to-tr from-violet-500 via-fuchsia-400 to-rose-500 opacity-20 blur-xl" />
 
               {/* Master Card Box Container */}
-              <div className="relative rounded-3xl overflow-hidden bg-slate-900 border-2 border-violet-500/30 shadow-2xl p-4 sm:p-5">
+              <div className="relative rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-violet-500/30 shadow-xl dark:shadow-2xl p-4 sm:p-5">
                 
                 {/* Photo Container: /public/master-image.png with star badge and fallback */}
-                <div className="relative w-full aspect-[4/5] rounded-2xl overflow-hidden bg-slate-950 flex flex-col p-4 group">
+                <div className="relative w-full aspect-[4/5] rounded-2xl overflow-hidden bg-gradient-to-b from-slate-100 to-slate-200 dark:from-slate-900 dark:to-slate-950 flex flex-col p-4 group">
                   
                   {/* Master Photo as background or direct Image */}
                   {!imgError && (
@@ -125,7 +125,7 @@ export default function HeroTeacherSection({ onOpenRegister }: HeroTeacherSectio
                       src="/master-image.png"
                       alt="مستر محمد رضوان - معلم خبير اللغة الإنجليزية"
                       fill
-                      className="object-cover object-top opacity-90 group-hover:scale-105 transition-transform duration-500"
+                      className="object-cover object-top group-hover:scale-105 transition-transform duration-500"
                       referrerPolicy="no-referrer"
                       onError={() => setImgError(true)}
                     />
@@ -133,8 +133,8 @@ export default function HeroTeacherSection({ onOpenRegister }: HeroTeacherSectio
 
                   {/* Top Security & Master Badges */}
                   <div className="relative w-full flex items-start justify-end z-10">
-                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 backdrop-blur-md">
-                      <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-black bg-white/85 dark:bg-slate-950/75 text-amber-700 dark:text-amber-300 border border-amber-400/50 backdrop-blur-md shadow-sm">
+                      <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
                       خبرة +21 عاماً
                     </span>
                   </div>
