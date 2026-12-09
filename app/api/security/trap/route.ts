@@ -28,17 +28,30 @@ async function handleTrap(req: NextRequest) {
     hardwareCoreId: sanitizePlainText(body?.hardwareCoreId, 100),
   };
 
+  const targetPath = sanitizePlainText(
+    req.nextUrl.searchParams.get('target') || req.nextUrl.pathname,
+    120
+  );
+  const rawUa = sanitizePlainText(req.headers.get('user-agent') || '', 120);
+  const isExternalScanner = !session?.id && !device.primaryFingerprint && !device.deviceSerial;
+
+  const detailedReason = session?.id
+    ? `محاولة وصول غير مصرح بها (${session.fullName}) إلى المسار المحظور (${targetPath})`
+    : `فحص بوت خارجي غير مسجل استهدف (${targetPath})${rawUa ? ` · [${rawUa.slice(0, 60)}]` : ''}`;
+
   const result = await recordIntrusionSignal({
     signal: 'HONEYPOT_TRAP',
-    reason: 'تم رصد محاولة وصول لمسار فخ أمني (سحب بيانات أو فحص آلي غير مصرح به)',
+    reason: detailedReason,
     actorId: session?.id || null,
     actorName: session?.fullName || null,
     actorRole: session?.role || null,
     device,
     req,
     metadata: {
-      path: req.nextUrl.pathname,
+      path: targetPath,
+      userAgent: rawUa || 'غير متوفر',
       method: req.method,
+      isExternalScanner,
     },
   });
 

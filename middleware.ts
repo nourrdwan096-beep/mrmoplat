@@ -103,6 +103,7 @@ export async function middleware(req: NextRequest) {
 
     if (isScannerTrapPath(pathname)) {
       const trapUrl = new URL('/api/security/trap', req.url);
+      trapUrl.searchParams.set('target', pathname);
       return applySecurityHeaders(NextResponse.rewrite(trapUrl));
     }
 

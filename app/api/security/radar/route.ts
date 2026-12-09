@@ -80,27 +80,42 @@ export async function GET(req: NextRequest) {
         severity: (d.severity || 'high') as 'medium' | 'high' | 'critical',
         ip: row.ip_address || 'غير محدد',
         actorId: row.actor_id || null,
-        actorName: row.actor_name || 'زائر / غير مسجل',
+        actorName: row.actor_name || 'زائر / بوت خارجي',
         actorRole: row.actor_role || null,
         serial: d.serial || null,
         score: d.score || null,
+        targetPath: d.path ? String(d.path) : null,
+        userAgent: d.userAgent ? String(d.userAgent) : null,
+        isExternalScanner: Boolean(d.isExternalScanner || (!row.actor_id && String(d.serial || '').startsWith('SN-SEC-'))),
         createdAt: row.created_at,
       };
     });
 
-    const bannedDevices = (bannedRes.data || []).map((b: any) => ({
-      id: b.id,
-      deviceFingerprint: b.device_fingerprint,
-      ipAddress: b.ip_address || null,
-      userAgentHash: b.user_agent || null,
-      reason: b.reason || 'مخالفة أمنية',
-      createdAt: b.created_at || b.banned_at || new Date().toISOString(),
-    }));
+    const bannedDevices = (bannedRes.data || []).map((b: any) => {
+      const fp = String(b.device_fingerprint || '');
+      const reason = String(b.reason || 'مخالفة أمنية');
+      const isBotScanner =
+        fp.startsWith('SN-SEC-') ||
+        reason.includes('فحص بوت خارجي') ||
+        reason.includes('مسار فخ أمني');
+      return {
+        id: b.id,
+        deviceFingerprint: fp,
+        ipAddress: b.ip_address || null,
+        userAgentHash: b.user_agent || null,
+        reason,
+        isBotScanner,
+        sourceLabel: isBotScanner ? 'فحص بوت خارجي آلي (ليس طالباً)' : 'جهاز متصفح / حساب',
+        createdAt: b.created_at || b.banned_at || new Date().toISOString(),
+      };
+    });
 
     const autoBansCount = alerts.filter((a) => a.actionType === 'AUTO_DEVICE_HARDWARE_BAN').length;
     const trapHitsCount = alerts.filter((a) => a.category === 'trap').length;
     const scrapingBlocksCount = alerts.filter((a) => a.category === 'scraping').length;
     const examAlertsCount = alerts.filter((a) => a.category === 'exam').length;
+    const realDeviceBansCount = bannedDevices.filter((d) => !d.isBotScanner).length;
+    const externalBotBansCount = bannedDevices.filter((d) => d.isBotScanner).length;
 
     const masterUnlocked = await isMasterUnlockVerified();
 
@@ -113,6 +128,8 @@ export async function GET(req: NextRequest) {
         summary: {
           totalAlerts7d: alerts.length,
           activeBannedDevices: bannedDevices.length,
+          realDeviceBansCount,
+          externalBotBansCount,
           autoBansCount,
           trapHitsCount,
           scrapingBlocksCount,
@@ -233,6 +250,24 @@ export async function POST(req: NextRequest) {
         actorRole: 'teacher',
         targetId: studentId,
         severity: 'high',
+        req,
+      });
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === 'clear_external_bot_bans') {
+      await supabaseAdmin
+        .from('banned_devices')
+        .delete()
+        .like('device_fingerprint', 'SN-SEC-%');
+
+      await recordSecurityAlert({
+        actionType: 'CLEAR_EXTERNAL_BOT_BANS',
+        title: 'تنظيف سجلات حظر البوتات الخارجية (SN-SEC)',
+        actorId: teacher.id,
+        actorName: teacher.fullName,
+        actorRole: 'teacher',
+        severity: 'medium',
         req,
       });
       return NextResponse.json({ success: true });

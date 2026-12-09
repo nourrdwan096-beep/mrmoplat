@@ -1168,15 +1168,17 @@ export default function LoginPage() {
 
                 {/* Invisible decoy input for automated form-fillers only */}
                 <div className="sr-only pointer-events-none opacity-0 h-0 w-0 overflow-hidden" aria-hidden="true">
-                  <label htmlFor="login_company_site">Website</label>
+                  <label htmlFor="login_mr_trap_token">Verification Token</label>
                   <input
-                    id="login_company_site"
+                    id="login_mr_trap_token"
                     type="text"
-                    name="company_website_hp"
+                    name="mr_trap_x9z_token"
                     value={hpSite}
                     onChange={(e) => setHpSite(e.target.value)}
                     tabIndex={-1}
-                    autoComplete="off"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-form-type="other"
                   />
                 </div>
 

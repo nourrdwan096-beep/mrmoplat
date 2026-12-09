@@ -566,8 +566,8 @@ export async function banDeviceHardwareServer(params: {
     req: params.req,
   });
 
-  // Notify Teacher immediately via Web Push if auto-banned
-  if (params.isAutoIntrusion) {
+  // Notify Teacher immediately via Web Push when a real browser/student intrusion triggers auto-ban (skip internet bot noise)
+  if (params.isAutoIntrusion && !params.metadata?.isExternalScanner) {
     try {
       const { dispatchPushSafely, sendPushToUsers } = await import('@/lib/webPushServer');
       await dispatchPushSafely(

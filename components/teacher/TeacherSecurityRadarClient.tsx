@@ -31,6 +31,9 @@ interface SecurityAlertRow {
   actorRole: string | null;
   serial: string | null;
   score: number | null;
+  targetPath?: string | null;
+  userAgent?: string | null;
+  isExternalScanner?: boolean;
   createdAt: string;
 }
 
@@ -40,6 +43,8 @@ interface BannedDeviceRow {
   ipAddress: string | null;
   userAgentHash: string | null;
   reason: string;
+  isBotScanner?: boolean;
+  sourceLabel?: string;
   createdAt: string;
 }
 
@@ -51,6 +56,8 @@ interface RadarPayload {
   summary: {
     totalAlerts7d: number;
     activeBannedDevices: number;
+    realDeviceBansCount?: number;
+    externalBotBansCount?: number;
     autoBansCount: number;
     trapHitsCount: number;
     scrapingBlocksCount: number;
@@ -84,6 +91,7 @@ export default function TeacherSecurityRadarClient() {
   // Active Section & Filters
   const [activeTab, setActiveTab] = useState<'alerts' | 'devices'>('alerts');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [deviceSourceFilter, setDeviceSourceFilter] = useState<'all' | 'real' | 'bots'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Manual Hardware Ban Form
@@ -212,14 +220,17 @@ export default function TeacherSecurityRadarClient() {
   const filteredDevices = useMemo(() => {
     const list = data?.bannedDevices || [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (d) =>
+    return list.filter((d) => {
+      if (deviceSourceFilter === 'real' && d.isBotScanner) return false;
+      if (deviceSourceFilter === 'bots' && !d.isBotScanner) return false;
+      if (!q) return true;
+      return (
         d.deviceFingerprint.toLowerCase().includes(q) ||
         d.reason.toLowerCase().includes(q) ||
         (d.ipAddress || '').toLowerCase().includes(q)
-    );
-  }, [data?.bannedDevices, searchQuery]);
+      );
+    });
+  }, [data?.bannedDevices, deviceSourceFilter, searchQuery]);
 
   const formatDate = (iso: string) => {
     try {
@@ -567,11 +578,21 @@ export default function TeacherSecurityRadarClient() {
                           </span>
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 font-medium flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span>{alert.actorName}</span>
+                          <span className={alert.isExternalScanner ? 'text-amber-600 dark:text-amber-400 font-bold' : ''}>
+                            {alert.isExternalScanner ? 'بوت فحص خارجي (غير مسجل)' : alert.actorName}
+                          </span>
                           <span>·</span>
                           <span className="font-mono tabular-nums" dir="ltr">
                             {alert.ip}
                           </span>
+                          {alert.targetPath && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono text-rose-600 dark:text-rose-400" dir="ltr">
+                                {alert.targetPath}
+                              </span>
+                            </>
+                          )}
                           {alert.serial && (
                             <>
                               <span>·</span>
@@ -600,6 +621,61 @@ export default function TeacherSecurityRadarClient() {
           </div>
         ) : (
           <div className="space-y-5">
+            {/* Reassuring Real vs External Bot Breakdown Bar */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="space-y-1 text-xs">
+                <div className="font-black text-slate-900 dark:text-white">
+                  تصنيف السجل: أجهزة حقيقية/طلاب ({summary.realDeviceBansCount ?? 0}) · بوتات فحص إنترنت خارجية ({summary.externalBotBansCount ?? 0})
+                </div>
+                <p className="text-slate-500 dark:text-slate-400 font-medium">
+                  السجلات التي تبدأ بـ <span className="font-mono font-bold" dir="ltr">SN-SEC-</span> هي بوتات فحص آلية من الإنترنت حاولت فتح ملفات سيرفر سرية مثل <span className="font-mono" dir="ltr">/.env</span> أو <span className="font-mono" dir="ltr">/wp-login.php</span> وليست لطلاب يذاكرون أو يمتحنون.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeviceSourceFilter('all')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold ${deviceSourceFilter === 'all' ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900' : 'text-slate-500'}`}
+                  >
+                    الكل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeviceSourceFilter('real')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold ${deviceSourceFilter === 'real' ? 'bg-rose-600 text-white' : 'text-slate-500'}`}
+                  >
+                    أجهزة حقيقية
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeviceSourceFilter('bots')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold ${deviceSourceFilter === 'bots' ? 'bg-amber-600 text-white' : 'text-slate-500'}`}
+                  >
+                    بوتات خارجية
+                  </button>
+                </div>
+
+                {(summary.externalBotBansCount ?? 0) > 0 && data?.masterUnlocked && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      sendRadarAction(
+                        { action: 'clear_external_bot_bans' },
+                        'تم تنظيف جميع سجلات البوتات الخارجية (SN-SEC) بنجاح دون المساس بأي جهاز آخر.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-black transition-colors disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>تنظيف البوتات الخارجية</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             {/* Manual Hardware Ban Form */}
             <form
               onSubmit={handleManualBan}
@@ -671,8 +747,19 @@ export default function TeacherSecurityRadarClient() {
                       const isConfirming = confirmUnbanId === dev.id;
                       return (
                         <tr key={dev.id} className="hover:bg-slate-50 dark:hover:bg-slate-950/60">
-                          <td className="py-3 px-3 font-mono font-black text-slate-900 dark:text-white tabular-nums" dir="ltr">
-                            {dev.deviceFingerprint}
+                          <td className="py-3 px-3">
+                            <div className="font-mono font-black text-slate-900 dark:text-white tabular-nums" dir="ltr">
+                              {dev.deviceFingerprint}
+                            </div>
+                            <div
+                              className={`text-[11px] font-bold mt-0.5 ${
+                                dev.isBotScanner
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {dev.sourceLabel || (dev.isBotScanner ? 'فحص بوت خارجي آلي (ليس طالباً)' : 'جهاز متصفح / حساب')}
+                            </div>
                           </td>
                           <td className="py-3 px-3 font-bold text-slate-700 dark:text-slate-300 max-w-md">
                             {dev.reason}

@@ -1649,15 +1649,17 @@ export default function RegisterPage() {
                 )}
 
                 <div className="sr-only pointer-events-none opacity-0 h-0 w-0 overflow-hidden" aria-hidden="true">
-                  <label htmlFor="reg_company_site">Website</label>
+                  <label htmlFor="reg_mr_trap_token">Verification Token</label>
                   <input
-                    id="reg_company_site"
+                    id="reg_mr_trap_token"
                     type="text"
-                    name="company_website_hp"
+                    name="mr_trap_x9z_token"
                     value={hpSite}
                     onChange={(e) => setHpSite(e.target.value)}
                     tabIndex={-1}
-                    autoComplete="off"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-form-type="other"
                   />
                 </div>
 
